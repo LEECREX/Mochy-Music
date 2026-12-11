@@ -216,21 +216,26 @@ The workflow file has to be on your default branch before GitHub shows the **Run
 
 ### 3. Run a build
 
+Automatically:
+
+- Push code to any branch: the APK is built and kept as a run artifact, and **no release is published**.
+- Push a tag that starts with `mochy-`, for example `mochy-10.2.1-<short-commit>`: the APK is built and then published on the repository's **Releases** page.
+
+By hand:
+
 - Open **Actions → Build APK → Run workflow**.
-- Pick the branch and an architecture: **universal** works on every phone and is the safe default; **arm64** is smaller and covers almost every recent phone.
+- Pick the branch, the architecture, and whether to publish a release.
 - Click **Run workflow**.
 
-GitHub builds on an Ubuntu runner with JDK 21. The workflow reads the SDK platform, NDK and CMake versions from `app/build.gradle.kts` (currently Android SDK 37, NDK `27.0.12077973` and CMake 3.22.1) and installs Build Tools 36.0.0 automatically. The same workflow runs automatically when you push code to a branch, and as a pull-request check. A running build for the same branch is replaced when you push again.
+GitHub builds on an Ubuntu runner with JDK 21. The workflow reads the SDK platform, NDK and CMake versions from `app/build.gradle.kts` (currently Android SDK 37, NDK `27.0.12077973` and CMake 3.22.1) and installs Build Tools 36.0.0 automatically. A running build for the same branch or tag is replaced when you push again.
 
 ### 4. Download the APK
 
-Open the finished run and scroll to **Artifacts**. Download the `mochy-<version>-<arch>-foss-debug-<commit>` zip, extract the `.apk`, and open it on your phone. Android may ask you to allow installs from that browser or file manager.
+Open the repository's **Releases** page and open the newest release. The `.apk` is attached directly to the release, not inside a zip; tap it to download.
 
-The APK installs as **Mochy Music Test**, a separate app with its own package name. Your normal Mochy installation stays exactly where it is, so both can be opened and tested side by side.
+The APK installs as **Mochy Music**, a separate app with its own package name, beside the official app and beside any older test build. Your normal Mochy installation stays exactly where it is, so both can be opened and tested side by side.
 
-If the GitHub mobile app does not show artifacts, open `github.com` in a mobile browser and request the desktop site.
-
-The artifact also contains `build-info.txt` with the full commit SHA, branch, version name and code, build variant, UTC build time and APK SHA-256, plus `apk-signature.txt` with the signing certificate. The run's summary page shows the same details. Artifacts are kept for 30 days.
+Builds that were not published (ordinary branch pushes) still keep an APK zip under the run's **Artifacts**. That zip also contains `build-info.txt` with the full commit SHA, branch, version name and code, build variant, UTC build time and APK SHA-256, plus `apk-signature.txt` with the signing certificate. Artifacts are kept for 30 days.
 
 ### 5. Update your fork when upstream changes
 
@@ -261,11 +266,13 @@ The workflow uses only values GitHub provides: `github.repository`, `github.sha`
 
 ### 8. Debug signing and limitations
 
-- The APK is a **debug** build signed with a throwaway Android debug key. Its application ID is `com.mochy.mochymusic.test` and its launcher name is **Mochy Music Test**, so Android treats it as a different app: it installs beside the official Mochy and cannot replace it. The official release keeps the ID `com.mochy.mochymusic`. A test build cannot update the official app and cannot be published to Google Play.
+- The APK is a **debug** build signed with a throwaway Android debug key. Its application ID is `com.mochy.mochymusic.mod` and its launcher name is **Mochy Music**, so Android treats it as a different app: it installs beside the official Mochy and beside the earlier `.test` build, and cannot replace either. The official release keeps the ID `com.mochy.mochymusic`. A MOD build cannot update the official app and cannot be published to Google Play.
 - The debug key is cached between runs so a newer build can usually install over an older one. If GitHub deletes that cache, Android may ask you to uninstall the old debug build once.
 - The workflow builds the **FOSS debug** variant. The GMS and F-Droid flavors are not built here, to keep the default small and free of Play Services requirements.
 - A release build would need a real signing keystore and passwords stored as repository secrets. That is intentionally not configured here, and no private key is requested or committed.
-- GitHub Releases are not created automatically. Actions artifacts are the safe default. Publishing a release would require a manual tag and signing secrets. The repository's existing `release.yml` is deliberately limited to the upstream repository and is not used by the fork build.
+- Releases are opt-in. A `mochy-*` tag, or the release option in a manual run, publishes the APK as a public release after the build and verification succeed. Branch pushes and pull requests never publish. The tag is unique per build (version, architecture and short commit).
+- Publishing needs **Settings → Actions → General → Workflow permissions → Read and write permissions** so `GITHUB_TOKEN` can create the release. If the setting is read-only, the build still succeeds and only the artifact is uploaded.
+- The repository's existing `release.yml` is deliberately limited to the upstream repository and is not used by the fork build.
 - GitHub Actions must be enabled in the fork. Public forks use free standard runners; private forks consume the minutes included in their plan.
 - The other workflows that ship with Mochy (`release.yml`, `pages.yml`, `stale.yml`) are not needed for the APK build. `release.yml` is limited to the upstream repository, and Pages or stale handling can be disabled in a fork if you do not use them.
 

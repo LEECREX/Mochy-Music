@@ -6,6 +6,10 @@ name: Build APK
 #
 # The default is the universal FOSS debug APK: it installs on every phone that
 # Mochy supports, including arm64 phones. No repository secret is required.
+#
+# Releases are opt-in: pushing a tag that starts with "mochy-" or choosing the
+# publish_release option when running the workflow by hand publishes the APK.
+# Ordinary branch pushes and pull requests only produce a run artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -17,8 +21,14 @@ on:
         options:
           - universal
           - arm64
+      publish_release:
+        description: 'Publish the APK as a GitHub Release after the build succeeds'
+        required: true
+        default: false
+        type: boolean
   push:
     branches: [ '**' ]
+    tags: [ 'mochy-*' ]
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -52,6 +62,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     if: github.actor != 'dependabot[bot]'
+    outputs:
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+      apk_name: ${{ steps.package.outputs.apk_name }}
+      version_name: ${{ steps.package.outputs.version_name }}
+      version_code: ${{ steps.package.outputs.version_code }}
+      apk_package: ${{ steps.package.outputs.apk_package }}
+      apk_sha256: ${{ steps.package.outputs.apk_sha256 }}
+      release_tag: ${{ steps.package.outputs.release_tag }}
+      release_title: ${{ steps.package.outputs.release_title }}
 
     steps:
       - name: Check out the repository
@@ -229,8 +248,9 @@ jobs:
           apk_bytes="$(wc -c < "dist/$apk_name" | tr -d ' ')"
 
           # Read the real package name and launcher label from the built APK.
-          # A test build must never share the official application ID, because
-          # Android would then treat it as an update of the official app.
+          # A debug build must be the official ID plus a suffix, otherwise
+          # Android would treat it as an update of the official app.
+          base_id="$(sed -nE 's/^[[:space:]]*applicationId[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
           apk_package="unknown"
           apk_label="unknown"
           aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
@@ -239,13 +259,25 @@ jobs:
             apk_label="$("$aapt2" dump badging "dist/$apk_name" | sed -nE "s/^application-label:'(.*)'$/\1/p" | head -n 1)"
             echo "APK package: ${apk_package}"
             echo "APK launcher label: ${apk_label}"
-            if [ -z "$apk_package" ] || [ "$apk_package" = "com.mochy.mochymusic" ]; then
-              echo "::error::Unexpected APK package '${apk_package}'. It could replace the official app instead of installing beside it."
-              exit 1
-            fi
+            case "$apk_package" in
+              "$base_id".*) ;;
+              *)
+                echo "::error::Unexpected APK package '${apk_package}'. It must be '${base_id}' plus a suffix so it installs beside the official app."
+                exit 1
+                ;;
+            esac
           else
             echo "::warning::aapt2 was not found, so the APK package name could not be read"
           fi
+
+          # A tag push is the explicit release trigger. A manual run can choose
+          # it too; plain branch pushes and pull requests never publish.
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            release_tag="${GITHUB_REF_NAME}"
+          else
+            release_tag="mochy-${version_slug}-${ABI}-${short_sha}"
+          fi
+          release_title="Mochy Music MOD - ${version_name} (${ABI})"
 
           {
             echo "project=Mochy Music"
@@ -258,6 +290,7 @@ jobs:
             echo "event=${GITHUB_EVENT_NAME}"
             echo "version_name=${version_name}"
             echo "version_code=${version_code}"
+            echo "abi=${ABI}"
             echo "variant=${ABI}FossDebug"
             echo "gradle_task=${TASK}"
             echo "built_at_utc=${built_at}"
@@ -284,7 +317,7 @@ jobs:
             echo "| APK | \`${apk_name}\` (${apk_bytes} bytes) |"
             echo "| SHA-256 | \`${apk_sha256}\` |"
             echo ""
-            echo "Download it from the **Artifacts** section of this run."
+            echo "This run keeps a copy under **Artifacts**. A build started from a \`mochy-*\` tag (or with the release option) also publishes it on the repository's **Releases** page."
             echo ""
             echo "<details><summary>APK signing certificate</summary>"
             echo ""
@@ -302,6 +335,8 @@ jobs:
             echo "commit_short=${short_sha}"
             echo "apk_package=${apk_package}"
             echo "apk_sha256=${apk_sha256}"
+            echo "release_tag=${release_tag}"
+            echo "release_title=${release_title}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
@@ -342,3 +377,60 @@ jobs:
             echo ""
             echo "Open the failed step above. If a \`mochy-build-logs-*\` artifact was uploaded, it contains \`build.log\` and the Gradle reports."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Publishing is a separate job so the build itself stays read-only, and so a
+  # release can only ever happen after the whole build and verification passed.
+  release:
+    name: Publish the APK as a GitHub Release
+    needs: build
+    if: needs.build.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the APK from the build job
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist
+
+      - name: Write the release notes
+        run: |
+          set -euo pipefail
+          info=dist/build-info.txt
+          get() { grep -m1 "^$1=" "$info" | cut -d= -f2-; }
+
+          {
+            echo "Test build of Mochy Music MOD. It installs beside the official app and beside the earlier test build."
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Version | \`$(get version_name)\` (versionCode $(get version_code)) |"
+            echo "| Architecture | \`$(get abi)\` |"
+            echo "| Application ID | \`$(get apk_package)\` |"
+            echo "| Launcher name | \`$(get apk_label)\` |"
+            echo "| APK | \`$(get apk_file)\` ($(get apk_bytes) bytes) |"
+            echo "| SHA-256 | \`$(get apk_sha256)\` |"
+            echo "| Commit | \`$(get commit)\` |"
+            echo "| Built (UTC) | \`$(get built_at_utc)\` |"
+            echo ""
+            echo "The download below is the \`.apk\` itself, not a zip. It is signed with the Android debug key."
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: ${{ needs.build.outputs.release_title }}
+          body_path: release-notes.md
+          files: dist/*.apk
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+          make_latest: true
+          overwrite_files: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

@@ -256,8 +256,8 @@ extensions.configure<ApplicationExtension> {
             externalNativeBuild { cmake { arguments += "-DSTORE_GUARD_SIGNED=ON" } }
         }
         debug {
-            // its own package and launcher name, so a test build installs next to the official app and cannot replace it
-            applicationIdSuffix = ".test"
+            // its own package, so the MOD build installs next to the official app and the earlier test build and cannot replace either
+            applicationIdSuffix = ".mod"
             isDebuggable = true
             signingConfig = signingConfigs.getByName("debug")
         }
