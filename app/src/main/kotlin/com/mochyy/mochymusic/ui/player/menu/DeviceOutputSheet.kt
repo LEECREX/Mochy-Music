@@ -58,6 +58,7 @@ import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.UsbPassthroughKey
 import com.mochyy.mochymusic.playback.audio.AudioOutputs
+import com.mochyy.mochymusic.playback.audio.pass.AudioPass
 import com.mochyy.mochymusic.ui.component.RemoteFocus
 import com.mochyy.mochymusic.ui.component.SheetIcon
 import com.mochyy.mochymusic.ui.theme.CircleShape
@@ -88,6 +89,8 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                 audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVolume,
             )
         }
+    // while the direct usb driver has the dac this card is the dac's volume, the one the keys and the player's bar turn
+    val dacVolume by remember(service) { service?.audioPass?.dacVolume ?: MutableStateFlow(null) }.collectAsState()
     // the service's saved volume, not the player's: every song change set the player back to it
     val musicVolume by remember(service) { service?.playerVolume ?: MutableStateFlow(1f) }.collectAsState()
 
@@ -165,14 +168,18 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                 VolumeCard(
                     icon = R.drawable.volume_up,
                     title = android.os.Build.MODEL ?: stringResource(R.string.ps_device_this_device),
-                    value = deviceVolume.floatValue,
+                    value = dacVolume?.let { AudioPass.levelOf(it) } ?: deviceVolume.floatValue,
                     onValueChange = { next ->
-                        deviceVolume.floatValue = next
-                        audioManager.setStreamVolume(
-                            AudioManager.STREAM_MUSIC,
-                            (next * maxVolume).toInt(),
-                            0,
-                        )
+                        if (dacVolume != null) {
+                            service?.audioPass?.setDacLevel(next)
+                        } else {
+                            deviceVolume.floatValue = next
+                            audioManager.setStreamVolume(
+                                AudioManager.STREAM_MUSIC,
+                                (next * maxVolume).toInt(),
+                                0,
+                            )
+                        }
                     },
                 )
 

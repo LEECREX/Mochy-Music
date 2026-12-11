@@ -28,6 +28,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.mochyy.mochymusic.LocalPlayerConnection
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.playback.audio.pass.AudioPass
 import com.mochyy.mochymusic.ui.component.SeekBarStyle
 import com.mochyy.mochymusic.ui.component.SeekBarTrack
 import com.mochyy.mochymusic.ui.player.studio.PlayerMenuAction
@@ -183,7 +185,14 @@ private fun Modifier.speakerLight(held: State<Float>): Modifier = graphicsLayer 
 }
 
 // the phone's music volume as 0 to 1, a drag shows exactly where the finger is since the phone only has a few steps and letting go settles on the step the phone actually took
-internal class MusicVolume(private val audio: AudioManager) {
+// while the direct usb driver has the dac, the line is the dac's own volume (the same one the volume keys and the settings slider turn), through audio pass; otherwise the phone's
+internal class MusicVolume(
+    private val audio: AudioManager,
+    private val pass: AudioPass? = null,
+    private val dacState: State<AudioPass.DacVolume?>? = null,
+) {
+    private val dac: AudioPass.DacVolume? get() = dacState?.value
+
     private val steps = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     private var level by mutableFloatStateOf(read())
     private var dragging by mutableStateOf<Float?>(null)
@@ -191,7 +200,7 @@ internal class MusicVolume(private val audio: AudioManager) {
     // the step last handed to the phone during a drag, so it's only told when the finger crosses into a new one
     private var sentStep = -1
 
-    val shown: Float get() = dragging ?: level
+    val shown: Float get() = dragging ?: dac?.let { AudioPass.levelOf(it) } ?: level
 
     val isDragging: Boolean get() = dragging != null
 
@@ -203,6 +212,11 @@ internal class MusicVolume(private val audio: AudioManager) {
 
     fun drag(fraction: Float) {
         dragging = fraction
+        // the dac's volume goes through the one path the settings slider and the keys use; it keeps only the newest of a fast drag
+        if (dac != null) {
+            pass?.setDacLevel(fraction)
+            return
+        }
         // the call is slow on some phones, and made on every move of the finger it made the drag lag
         val step = (fraction * steps).roundToInt()
         if (step == sentStep) return
@@ -220,10 +234,12 @@ internal class MusicVolume(private val audio: AudioManager) {
 
 /** the music volume, following the volume keys while [listening] */
 @Composable
-internal fun rememberMusicVolume(listening: Boolean): MusicVolume {
+internal fun rememberMusicVolume(listening: Boolean, followDac: Boolean = true): MusicVolume {
     val context = LocalContext.current
-    val volume = remember(context) {
-        MusicVolume(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+    val pass = if (followDac) LocalPlayerConnection.current?.service?.audioPass else null
+    val dac = pass?.dacVolume?.collectAsState()
+    val volume = remember(context, pass) {
+        MusicVolume(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager, pass, dac)
     }
     DisposableEffect(volume, listening) {
         if (!listening) return@DisposableEffect onDispose { }

@@ -57,7 +57,7 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     enum class Skip { Busy, Format, Lossy, Decoded16, FellBefore, NoDac, NoUsbAccess, DacCantPlay }
 
     private val audio = context.getSystemService(AudioManager::class.java)
-    internal val usb = UsbDacAccess(context) { bump() }
+    internal val usb = UsbDacAccess(context, wantsAccess = { wantsDirectAccess() }) { bump() }
 
     private val _status = MutableStateFlow<Status>(Status.Off)
     val status: StateFlow<Status> = _status.asStateFlow()
@@ -99,7 +99,16 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     private val volumeListeners = mutableListOf<WeakReference<() -> Unit>>()
 
     init {
-        usb.onDetached = { id -> synchronized(this) { (active as? UsbPass)?.takeIf { it.usbDeviceId == id }?.markUnplugged() } }
+        usb.onDetached = { id ->
+            synchronized(this) {
+                (active as? UsbPass)?.takeIf { it.usbDeviceId == id }?.markUnplugged()
+                // between songs nothing is open: the dac is gone, so the volume kept for it goes too (an open one goes when its stream stops)
+                if (active !is UsbPass && _dacVolume.value != null) {
+                    _dacVolume.value = null
+                    notifyVolume()
+                }
+            }
+        }
     }
 
     fun start() = usb.start()
@@ -126,9 +135,28 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
         this.blocked = blocked
         this.allowFixedVolume = allowFixedVolume
         // the direct driver needs android's ok before the first song; asking now means the dialog shows while the page is open
-        if (engaged && (mode == AudioPassMode.DIRECT_USB || (mode == AudioPassMode.NATIVE && nativeWantsDirect()))) usb.requestPermission()
+        if (wantsDirectAccess()) usb.requestPermission()
+        // the switch or the mode moved away from the direct driver while no song held it: its volume is no longer the session's
+        if (active !is UsbPass && _dacVolume.value != null && !holdsDacSession()) {
+            _dacVolume.value = null
+            notifyVolume()
+        }
         if (owner == null) _status.value = if (engaged) Status.Waiting else Status.Off
         bump()
+    }
+
+    /** whether the direct driver is the way this mode goes to the dac, so it needs android's usb ok */
+    private fun wantsDirectAccess(): Boolean =
+        engaged && (mode == AudioPassMode.DIRECT_USB || (mode == AudioPassMode.NATIVE && nativeWantsDirect()))
+
+    /**
+     * whether the direct driver's dac is still this session's output, though no song has it open this moment:
+     * the volume keys and the player's bar keep turning its volume through the gap between songs, instead of going back to android's
+     */
+    private fun holdsDacSession(): Boolean {
+        if (!engaged || !(mode == AudioPassMode.DIRECT_USB || mode == AudioPassMode.NATIVE)) return false
+        val device = usb.device() ?: return false
+        return usb.hasPermission(device)
     }
 
     /** asks for usb access again, from the page's button */
@@ -307,11 +335,13 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     @Synchronized
     internal fun release(requester: Any) {
         if (owner !== requester) return
-        if (active is UsbPass) directReleasedAt = SystemClock.elapsedRealtime()
+        val wasDirect = active is UsbPass
+        if (wasDirect) directReleasedAt = SystemClock.elapsedRealtime()
         owner = null
         active = null
         activeVia = null
-        _dacVolume.value = null
+        // after the direct driver the last range and level stay, so the dac keeps its volume controls between songs; the next open publishes what it really is
+        if (!(wasDirect && holdsDacSession())) _dacVolume.value = null
         _levels.value = null
         notifyVolume()
         _status.value = if (engaged) Status.Waiting else Status.Off
@@ -359,11 +389,22 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
         if (pendingVolume.getAndSet(db) != null) return
         volumeWork.execute {
             val target = pendingVolume.getAndSet(null) ?: return@execute
-            val pass = synchronized(this) { active as? UsbPass } ?: return@execute
+            // with no direct song open (between songs) the level is kept and goes to the dac when the next one opens
+            val pass = synchronized(this) { (active as? UsbPass).also { if (it == null) rememberWhileClosed(target) } } ?: return@execute
             runCatching { pass.setVolume(target) }
                 .onSuccess { publishVolume() }
                 .onFailure { Timber.tag("AudioPass").w(it, "dac volume change failed") }
         }
+    }
+
+    // the volume asked for while no song has the dac open: shown at once everywhere, and put on the dac by the next open (still never above where the dac's own knob was left)
+    @Synchronized
+    private fun rememberWhileClosed(db: Double) {
+        val volume = _dacVolume.value ?: return
+        val level = db.coerceIn(volume.minDb, volume.maxDb)
+        _dacVolume.value = volume.copy(currentDb = level)
+        usb.device()?.let { remembered[dacKey(it.vendorId, it.productId)] = level }
+        notifyVolume()
     }
 
     /** one press of a volume key: 16 presses from silent to full, as on the phone */

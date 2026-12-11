@@ -495,7 +495,7 @@ internal fun statusLine(status: AudioPass.Status?): String? {
 internal fun rememberAndroidScales(status: AudioPass.Status?): Boolean {
     val playing = status as? AudioPass.Status.Playing ?: return false
     if (!playing.via.usesAAudio) return false
-    return rememberMusicVolume(listening = true).shown < FullVolume
+    return rememberMusicVolume(listening = true, followDac = false).shown < FullVolume
 }
 
 // ---- direct usb --------------------------------------------------------------------------

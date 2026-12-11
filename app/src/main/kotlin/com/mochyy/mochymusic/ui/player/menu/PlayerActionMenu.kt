@@ -78,6 +78,7 @@ import com.mochyy.mochymusic.ui.player.video.VideoQualitySheet
 import com.mochyy.mochymusic.ui.player.video.YouTubeVideoSessions
 import com.mochyy.mochymusic.ui.player.video.qualityLabel
 import com.mochyy.mochymusic.playback.ExoDownloadService
+import com.mochyy.mochymusic.playback.audio.pass.AudioPass
 import com.mochyy.mochymusic.ui.component.AppSwitch
 import com.mochyy.mochymusic.ui.component.SheetActionCard
 import com.mochyy.mochymusic.ui.component.SheetActionCardRow
@@ -831,6 +832,9 @@ private fun DeviceVolumeRow() {
             audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / maxVolume
         )
     }
+    // while the direct usb driver has the dac this row is the dac's volume, the one the keys and the player's bar turn
+    val pass = LocalPlayerConnection.current?.service?.audioPass
+    val dacVolume by (pass?.dacVolume ?: kotlinx.coroutines.flow.MutableStateFlow<AudioPass.DacVolume?>(null)).collectAsState()
 
     Column(
         modifier = Modifier
@@ -865,14 +869,18 @@ private fun DeviceVolumeRow() {
                 modifier = Modifier.size(16.dp),
             )
             LineSlider(
-                value = volume,
+                value = dacVolume?.let { AudioPass.levelOf(it) } ?: volume,
                 onValueChange = { next ->
-                    volume = next
-                    audioManager.setStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,
-                        (next * maxVolume).toInt(),
-                        0,
-                    )
+                    if (dacVolume != null) {
+                        pass?.setDacLevel(next)
+                    } else {
+                        volume = next
+                        audioManager.setStreamVolume(
+                            android.media.AudioManager.STREAM_MUSIC,
+                            (next * maxVolume).toInt(),
+                            0,
+                        )
+                    }
                 },
                 modifier = Modifier.weight(1f),
             )

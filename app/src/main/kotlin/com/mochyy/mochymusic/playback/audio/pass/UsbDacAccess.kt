@@ -18,7 +18,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import timber.log.Timber
 
 /** getting at the usb dac for the direct driver: android's permission, plug and unplug, and its descriptors read once per plug */
-internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit) {
+internal class UsbDacAccess(
+    context: Context,
+    /** whether the direct driver needs android's ok right now, so a dac plugged in later gets its dialog without a trip to the settings */
+    private val wantsAccess: () -> Boolean = { false },
+    private val onChanged: () -> Unit,
+) {
 
     private val app = context.applicationContext
     val manager: UsbManager? = app.getSystemService(UsbManager::class.java)
@@ -39,6 +44,10 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
             @Suppress("DEPRECATION")
             val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
             when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> synchronized(this@UsbDacAccess) {
+                    // a new plug is a new question: forget any answer or pending ask kept from the last one
+                    asked = null
+                }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> device?.let {
                     synchronized(this@UsbDacAccess) {
                         descriptors.remove(it.deviceId)
@@ -49,6 +58,8 @@ internal class UsbDacAccess(context: Context, private val onChanged: () -> Unit)
                 permissionAction -> synchronized(this@UsbDacAccess) { asked = null }
             }
             refresh()
+            // the dac was plugged in after mochy was already running: nothing else asks then, so ask here
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && wantsAccess()) requestPermission()
             onChanged()
         }
     }
