@@ -87,9 +87,20 @@ jobs:
             exit 1
           fi
 
-          echo "Installing platform android-${compile_sdk}, NDK ${ndk_version}, CMake ${cmake_version} and Build Tools 36.0.0"
+          # API 37 ships as minor versions (android-37.0, android-37.1, ...)
+          # while older releases use the plain android-36 name, so ask
+          # sdkmanager which one exists for the declared compileSdk.
+          sdkmanager --list > sdk-packages.txt
+          platform_pkg="$(sed -nE 's/^[[:space:]]*(platforms;android-[0-9]+([.][0-9]+)?)[[:space:]]*\|.*/\1/p' sdk-packages.txt | grep -E "^platforms;android-${compile_sdk}([.][0-9]+)?$" | sort -V | head -n 1)"
+
+          if [ -z "$platform_pkg" ]; then
+            echo "::error::No Android SDK platform package was found for compileSdk ${compile_sdk}"
+            exit 1
+          fi
+
+          echo "Installing ${platform_pkg}, NDK ${ndk_version}, CMake ${cmake_version} and Build Tools 36.0.0"
           sdkmanager --install \
-            "platforms;android-${compile_sdk}" \
+            "$platform_pkg" \
             "ndk;${ndk_version}" \
             "cmake;${cmake_version}" \
             "build-tools;36.0.0"
