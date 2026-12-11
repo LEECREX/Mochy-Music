@@ -1,0 +1,199 @@
+name: Check upstream updates
+
+# Looks for new commits in the repository this fork came from and, when it
+# finds some, opens (or updates) an issue in this fork.
+#
+# This workflow ONLY detects. It never merges, rebases, resets, force-pushes or
+# overwrites anything. Syncing stays a deliberate action by the fork owner.
+on:
+  schedule:
+    # once a day; GitHub runs scheduled workflows on the default branch
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-check
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Compare this fork with its upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out the fork's default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+
+      - name: Find the upstream repository
+        id: upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          # GitHub knows the fork network, so no owner or repository name is
+          # hardcoded here. source is the original repository; parent is the
+          # direct parent when this is a fork of a fork.
+          parent="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.source.full_name // .parent.full_name // empty')"
+
+          if [ -z "$parent" ]; then
+            echo "This repository is not a GitHub fork, so there is no upstream to compare."
+            echo "is_fork=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Upstream check"
+              echo ""
+              echo "This repository is not a GitHub fork, so there is nothing to compare."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          branch="$(gh api "repos/${parent}" --jq '.default_branch')"
+          {
+            echo "repo=$parent"
+            echo "branch=$branch"
+            echo "is_fork=true"
+          } >> "$GITHUB_OUTPUT"
+          echo "Upstream repository: ${parent} (${branch})"
+
+      - name: Compare the fork with upstream
+        id: compare
+        if: steps.upstream.outputs.is_fork == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: ${{ steps.upstream.outputs.repo }}
+          UPSTREAM_BRANCH: ${{ steps.upstream.outputs.branch }}
+          FORK_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          git remote add upstream "https://github.com/${UPSTREAM}.git" 2>/dev/null || true
+          git fetch --no-tags --prune upstream "$UPSTREAM_BRANCH"
+
+          upstream_sha="$(git rev-parse FETCH_HEAD)"
+          fork_sha="$(git rev-parse HEAD)"
+          upstream_short="${upstream_sha:0:7}"
+          latest_release="$(gh api "repos/${UPSTREAM}/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)"
+
+          {
+            echo "upstream_sha=$upstream_sha"
+            echo "upstream_short=$upstream_short"
+            echo "fork_sha=$fork_sha"
+            echo "latest_release=$latest_release"
+          } >> "$GITHUB_OUTPUT"
+
+          # If every upstream commit is already in this branch, there is
+          # nothing to do. Custom commits on top of upstream are fine here.
+          if git merge-base --is-ancestor "$upstream_sha" "$fork_sha"; then
+            echo "update_available=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## Upstream check"
+              echo ""
+              echo "No new upstream commits. This fork already contains \`${upstream_short}\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          count="$(git rev-list --count "${fork_sha}..${upstream_sha}")"
+          {
+            echo "count=$count"
+            echo "update_available=true"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Upstream update available"
+            echo ""
+            echo "\`${count}\` new commit(s) are on \`${UPSTREAM}\` but not in this fork's default branch."
+            echo ""
+            echo "Latest upstream commit: \`${upstream_sha}\`"
+            if [ -n "$latest_release" ]; then
+              echo ""
+              echo "Latest upstream release: \`${latest_release}\`"
+            fi
+            echo ""
+            echo "This check did not change the fork. See the issue for the safe manual sync steps."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "An upstream update is available for this fork."
+            echo ""
+            echo "- Upstream repository: \`${UPSTREAM}\` (\`${UPSTREAM_BRANCH}\`)"
+            echo "- New commits: **${count}**"
+            echo "- Latest upstream commit: \`${upstream_sha}\`"
+            echo "- This fork's checked branch: \`${FORK_BRANCH}\`"
+            echo "- This fork's commit: \`${fork_sha}\`"
+            echo "- This check's run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            if [ -n "$latest_release" ]; then
+              echo "- Latest upstream release: \`${latest_release}\`"
+            fi
+            echo ""
+            echo "### Recent upstream commits"
+            echo ""
+            echo '```'
+            git log --oneline -15 "${fork_sha}..${upstream_sha}"
+            echo '```'
+            echo ""
+            echo "### This check is detection only"
+            echo ""
+            echo "It did **not** merge, rebase, reset, force-push, or overwrite anything. Your custom commits, including the USB permission and USB volume work, stay exactly as they are."
+            echo ""
+            echo "### How to update safely"
+            echo ""
+            echo "1. Open your fork: https://github.com/${GITHUB_REPOSITORY}"
+            echo "2. Choose **Sync fork** and then **Update branch**."
+            echo "3. If GitHub reports conflicts, let it open the sync pull request and resolve the conflicts there. Do **not** choose \"Discard commits\"."
+            echo "4. After the update is in your branch, the **Build APK** workflow runs automatically on the push. You can also run it by hand from the **Actions** tab."
+            echo "5. If the build fails after an upstream change, open the failed run; its **Artifacts** section contains the build log and Gradle reports."
+            echo ""
+            echo "The build produces a debug APK artifact. It is not a public release and nothing is tagged or published automatically."
+          } > upstream-update.md
+
+      - name: Open or update an issue
+        id: notify
+        if: steps.compare.outputs.update_available == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COUNT: ${{ steps.compare.outputs.count }}
+          UPSTREAM_SHA: ${{ steps.compare.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+
+          title="Upstream update available (${COUNT} new commit(s))"
+          existing="$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --search 'Upstream update available in:title' \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [ -n "$existing" ]; then
+            # The daily check should not add the same comment every day. Only
+            # comment when the upstream commit reported by the issue changed.
+            body="$(gh issue view "$existing" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')"
+            if grep -Fq "$UPSTREAM_SHA" <<< "$body"; then
+              echo "Issue #${existing} already reports ${UPSTREAM_SHA}; no new comment needed."
+            else
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file upstream-update.md
+            fi
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file upstream-update.md
+          fi
+
+      - name: Explain a failed notification
+        if: steps.compare.outputs.update_available == 'true' && steps.notify.outcome == 'failure'
+        run: |
+          {
+            echo ""
+            echo "> [!NOTE]"
+            echo "> An update was found, but the issue could not be created."
+            echo "> Make sure Issues are enabled, and check **Settings → Actions → General → Workflow permissions** for read and write permissions. The summary above still tells you what changed, so you can sync manually."
+          } >> "$GITHUB_STEP_SUMMARY"

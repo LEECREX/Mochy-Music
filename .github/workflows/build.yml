@@ -1,24 +1,64 @@
-name: CI & Debug Build
+name: Build APK
 
+# Builds a ready-to-install debug APK on GitHub's servers, so a fork can be
+# built from a phone, tablet or any browser without Android Studio, the SDK,
+# Gradle or Java on the computer.
+#
+# The default is the universal FOSS debug APK: it installs on every phone that
+# Mochy supports, including arm64 phones. No repository secret is required.
 on:
   workflow_dispatch:
+    inputs:
+      abi:
+        description: 'APK architecture (universal works on every phone)'
+        required: true
+        default: universal
+        type: choice
+        options:
+          - universal
+          - arm64
   push:
     branches: [ '**' ]
     paths-ignore:
-      - 'README.md'
+      - '**/*.md'
+      - 'docs/**'
       - 'fastlane/**'
       - 'assets/**'
-      - '.github/**/*.md'
   pull_request:
     branches: [ '**' ]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - 'fastlane/**'
+      - 'assets/**'
+
+# The build only reads the repository. No write permission and no secret is
+# needed. Pull requests from forks therefore build safely with a read-only token.
+permissions:
+  contents: read
+
+# A newer push replaces a build of the same branch that is still running.
+concurrency:
+  group: build-apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # workflow_dispatch has an input; push and pull_request fall back to universal.
+  ABI: ${{ github.event.inputs.abi || 'universal' }}
 
 jobs:
-  build_debug:
-    name: Build Universal FOSS Debug
+  build:
+    name: Build FOSS debug APK
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     if: github.actor != 'dependabot[bot]'
+
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out the repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -26,32 +66,90 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: Set Up Gradle
+      # The command-line tools and the SDK licences. The actual SDK platform,
+      # NDK and CMake versions are read from app/build.gradle.kts in the next
+      # step, so an upstream version bump does not need a workflow edit.
+      - name: Set up the Android SDK tools
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install the Android SDK versions the project declares
+        run: |
+          set -euo pipefail
+
+          compile_sdk="$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          ndk_version="$(sed -nE 's/^[[:space:]]*ndkVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          cmake_version="$(sed -nE 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+
+          if [ -z "$compile_sdk" ] || [ -z "$ndk_version" ] || [ -z "$cmake_version" ]; then
+            echo "::error::Could not read compileSdk, ndkVersion and CMake version from app/build.gradle.kts"
+            exit 1
+          fi
+
+          echo "Installing platform android-${compile_sdk}, NDK ${ndk_version}, CMake ${cmake_version} and Build Tools 36.0.0"
+          sdkmanager --install \
+            "platforms;android-${compile_sdk}" \
+            "ndk;${ndk_version}" \
+            "cmake;${cmake_version}" \
+            "build-tools;36.0.0"
+
+          {
+            echo "COMPILE_SDK=${compile_sdk}"
+            echo "NDK_VERSION=${ndk_version}"
+            echo "CMAKE_VERSION=${cmake_version}"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-disabled: true
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+          cache-cleanup: on-success
+          add-job-summary: never
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Generate debug.keystore
+      - name: Show the build tool versions
         run: |
-          mkdir -p ~/.android
-          keytool -genkey -v \
-            -keystore ~/.android/debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          java -version
+          echo "ANDROID_HOME=${ANDROID_HOME}"
+          sdkmanager --list_installed | grep -E 'platforms;android-|build-tools;36.0.0|ndk;|cmake;' || true
 
-      - name: Build Debug APK
+      # A fresh runner has no debug key. Caching one makes later APKs install
+      # over earlier ones. If GitHub evicts the cache, a new debug key is made
+      # and the old APK must be uninstalled once. This is a throwaway debug key,
+      # not a release signing key, and it is never committed or exposed.
+      - name: Restore the debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: mochy-debug-keystore-${{ github.repository_owner }}-${{ github.event.repository.name }}-v1
+          restore-keys: |
+            mochy-debug-keystore-${{ github.repository_owner }}-${{ github.event.repository.name }}-
+
+      - name: Create the debug signing key if needed
+        run: |
+          set -euo pipefail
+          keystore="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.android"
+          # A truncated cache restore should not break every later build.
+          if [ ! -s "$keystore" ] || ! keytool -list -keystore "$keystore" -storepass android >/dev/null 2>&1; then
+            rm -f "$keystore"
+            keytool -genkeypair -v \
+              -keystore "$keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build the APK
         env:
+          # Optional feature keys. The build works without them; the matching
+          # online feature simply stays switched off.
           LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
           LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-          # what makes these the official builds the module store answers; forks' runs never get it
           MODULE_STORE_KEY: ${{ secrets.MODULE_STORE_KEY }}
           LIBREFM_API_KEY: ${{ secrets.LIBREFM_API_KEY }}
           LIBREFM_SECRET: ${{ secrets.LIBREFM_SECRET }}
@@ -59,12 +157,177 @@ jobs:
           DROPBOX_APP_KEY: ${{ secrets.DROPBOX_APP_KEY }}
           ONEDRIVE_CLIENT_ID: ${{ secrets.ONEDRIVE_CLIENT_ID }}
         run: |
-          ./gradlew assembleUniversalFossDebug --no-configuration-cache --console=plain --warning-mode summary
+          set -euo pipefail
+          chmod +x gradlew
 
-      - name: Upload Debug APK
+          abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
+          task=":app:assemble${abi_cap}FossDebug"
+
+          echo "Gradle task: $task"
+          echo "TASK=$task" >> "$GITHUB_ENV"
+
+          # tee keeps a copy of the whole log. On failure the next-but-one step
+          # uploads it as an artifact that can be opened on a phone.
+          ./gradlew "$task" \
+            --no-configuration-cache \
+            --console=plain \
+            --warning-mode summary 2>&1 | tee build.log
+
+      - name: Package the APK and write build information
+        id: package
+        run: |
+          set -euo pipefail
+
+          version_name="$(grep -m1 'versionName = "' app/build.gradle.kts | sed -E 's/.*versionName = "([^"]+)".*/\1/')"
+          version_code="$(grep -m1 'versionCode = ' app/build.gradle.kts | sed -E 's/.*versionCode = ([0-9]+).*/\1/')"
+          version_slug="$(printf '%s' "$version_name" | tr -cs 'A-Za-z0-9._-' '-' | sed -E 's/^-+//; s/-+$//')"
+
+          short_sha="${GITHUB_SHA:0:7}"
+          built_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          branch="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          fi
+
+          variant_dir="app/build/outputs/apk/${ABI}Foss/debug"
+          apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [ -z "$apk" ]; then
+            echo "::error::No APK was found under $variant_dir"
+            exit 1
+          fi
+
+          artifact_name="mochy-${version_slug}-${ABI}-foss-debug-${short_sha}"
+          apk_name="${artifact_name}.apk"
+          mkdir -p dist
+          cp "$apk" "dist/$apk_name"
+
+          # Verify the APK is really signed and record which key signed it.
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          if [ -n "$apksigner" ]; then
+            if ! "$apksigner" verify --print-certs "dist/$apk_name" > dist/apk-signature.txt 2>&1; then
+              echo "::error::APK signature verification failed"
+              cat dist/apk-signature.txt
+              exit 1
+            fi
+          else
+            echo "apksigner was not found; signature check skipped" > dist/apk-signature.txt
+            echo "::warning::apksigner was not found, so the APK signature was not checked"
+          fi
+
+          apk_sha256="$(sha256sum "dist/$apk_name" | awk '{print $1}')"
+          apk_bytes="$(wc -c < "dist/$apk_name" | tr -d ' ')"
+
+          # Read the real package name and launcher label from the built APK.
+          # A test build must never share the official application ID, because
+          # Android would then treat it as an update of the official app.
+          apk_package="unknown"
+          apk_label="unknown"
+          aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          if [ -n "$aapt2" ]; then
+            apk_package="$("$aapt2" dump packagename "dist/$apk_name" | head -n 1 | tr -d '\r')"
+            apk_label="$("$aapt2" dump badging "dist/$apk_name" | sed -nE "s/^application-label:'(.*)'$/\1/p" | head -n 1)"
+            echo "APK package: ${apk_package}"
+            echo "APK launcher label: ${apk_label}"
+            if [ -z "$apk_package" ] || [ "$apk_package" = "com.mochy.mochymusic" ]; then
+              echo "::error::Unexpected APK package '${apk_package}'. It could replace the official app instead of installing beside it."
+              exit 1
+            fi
+          else
+            echo "::warning::aapt2 was not found, so the APK package name could not be read"
+          fi
+
+          {
+            echo "project=Mochy Music"
+            echo "result=success"
+            echo "repository=${GITHUB_REPOSITORY}"
+            echo "workflow_run=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "commit=${GITHUB_SHA}"
+            echo "commit_short=${short_sha}"
+            echo "branch=${branch}"
+            echo "event=${GITHUB_EVENT_NAME}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "variant=${ABI}FossDebug"
+            echo "gradle_task=${TASK}"
+            echo "built_at_utc=${built_at}"
+            echo "debug_signed=yes"
+            echo "apk_file=${apk_name}"
+            echo "apk_package=${apk_package}"
+            echo "apk_label=${apk_label}"
+            echo "apk_bytes=${apk_bytes}"
+            echo "apk_sha256=${apk_sha256}"
+          } > dist/build-info.txt
+
+          {
+            echo "## Mochy Music build"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Result | **success** |"
+            echo "| Version | \`${version_name}\` (versionCode ${version_code}) |"
+            echo "| Variant | \`${ABI}FossDebug\` |"
+            echo "| Package | \`${apk_package}\` (launcher name \`${apk_label}\`) |"
+            echo "| Branch | \`${branch}\` |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| Built at (UTC) | \`${built_at}\` |"
+            echo "| APK | \`${apk_name}\` (${apk_bytes} bytes) |"
+            echo "| SHA-256 | \`${apk_sha256}\` |"
+            echo ""
+            echo "Download it from the **Artifacts** section of this run."
+            echo ""
+            echo "<details><summary>APK signing certificate</summary>"
+            echo ""
+            echo '```'
+            cat dist/apk-signature.txt
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          {
+            echo "artifact_name=${artifact_name}"
+            echo "apk_name=${apk_name}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "commit_short=${short_sha}"
+            echo "apk_package=${apk_package}"
+            echo "apk_sha256=${apk_sha256}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: app-universal-foss-debug
-          path: app/build/outputs/apk/universalFoss/debug/*.apk
-          # a debug apk is only for trying the build, after a week it's just eating actions storage
-          retention-days: 7
+          name: ${{ steps.package.outputs.artifact_name }}
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+      # Compilation errors are already in the job log, but the Gradle log and
+      # HTML reports are easier to open later from a phone when kept together.
+      - name: Upload build logs if the build failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mochy-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build.log
+            app/build/reports/**
+            build/reports/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Write a failure summary
+        if: failure()
+        run: |
+          {
+            echo "## Mochy Music build failed"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Result | **failed** |"
+            echo "| Branch | \`${GITHUB_REF_NAME}\` |"
+            echo "| Commit | \`${GITHUB_SHA}\` |"
+            echo "| Workflow run | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |"
+            echo ""
+            echo "Open the failed step above. If a \`mochy-build-logs-*\` artifact was uploaded, it contains \`build.log\` and the Gradle reports."
+          } >> "$GITHUB_STEP_SUMMARY"

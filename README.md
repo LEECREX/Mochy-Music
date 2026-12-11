@@ -131,13 +131,13 @@ A: Nobody is forcing you to use this.
 
 ## How to build it yourself
 
-You only need this if you want to change the code. If you just want to use the app, use the install steps above. The same guide with more detail is in the [wiki](https://mochy.fun/wiki/#build).
+You only need this if you want to change the code. If you just want to use the app, use the install steps above. The same guide with more detail is in the [wiki](https://mochy.fun/wiki/#build). If you do not want to install Android tools at all, skip to [Build an APK on GitHub](#build-an-apk-on-github-no-android-tools-needed).
 
 ### What you need
 
 - A Mac, Linux or Windows computer with a screen
 - [Android Studio](https://developer.android.com/studio) (latest stable). It brings JDK 21 and the Android SDK with it
-- Android SDK 36 and NDK `27.0.12077973`. Android Studio offers to download both the first time you open the project
+- Android SDK 37 and NDK `27.0.12077973`. Android Studio offers to download both the first time you open the project
 - About 10 GB free disk space, the first build downloads a lottt
 - A phone with USB debugging on, or an emulator
 
@@ -197,6 +197,77 @@ Never commit your keys. Libre.fm works without any key.
 - Stuck or weird Gradle: `./build.sh -k`, then try again.
 - Wrong Java: make sure Gradle uses JDK 21 (Android Studio → Settings → Build Tools → Gradle → Gradle JDK).
 - Still stuck? Open an [issue](https://github.com/realidkroo/mochy-music/issues) with the error text.
+
+---
+
+## Build an APK on GitHub (no Android tools needed)
+
+You can build this fork entirely on GitHub's servers. Nothing needs to be installed on your phone, tablet or computer.
+
+### 1. Fork the repository
+
+On the GitHub page, click **Fork** and choose your account. A public fork gets free standard GitHub Actions runners; a private fork uses the minutes included in your plan.
+
+### 2. Enable Actions
+
+In your fork, open the **Actions** tab. If GitHub says workflows are disabled, click **I understand my workflows, go ahead and enable them**. If the buttons are missing, open **Settings → Actions → General** and allow actions. The debug build needs no secrets.
+
+The workflow file has to be on your default branch before GitHub shows the **Run workflow** button. Merge or push these changes there first.
+
+### 3. Run a build
+
+- Open **Actions → Build APK → Run workflow**.
+- Pick the branch and an architecture: **universal** works on every phone and is the safe default; **arm64** is smaller and covers almost every recent phone.
+- Click **Run workflow**.
+
+GitHub builds on an Ubuntu runner with JDK 21. The workflow reads the SDK platform, NDK and CMake versions from `app/build.gradle.kts` (currently Android SDK 37, NDK `27.0.12077973` and CMake 3.22.1) and installs Build Tools 36.0.0 automatically. The same workflow runs automatically when you push code to a branch, and as a pull-request check. A running build for the same branch is replaced when you push again.
+
+### 4. Download the APK
+
+Open the finished run and scroll to **Artifacts**. Download the `mochy-<version>-<arch>-foss-debug-<commit>` zip, extract the `.apk`, and open it on your phone. Android may ask you to allow installs from that browser or file manager.
+
+The APK installs as **Mochy Music Test**, a separate app with its own package name. Your normal Mochy installation stays exactly where it is, so both can be opened and tested side by side.
+
+If the GitHub mobile app does not show artifacts, open `github.com` in a mobile browser and request the desktop site.
+
+The artifact also contains `build-info.txt` with the full commit SHA, branch, version name and code, build variant, UTC build time and APK SHA-256, plus `apk-signature.txt` with the signing certificate. The run's summary page shows the same details. Artifacts are kept for 30 days.
+
+### 5. Update your fork when upstream changes
+
+The **Check upstream updates** workflow runs once a day. It compares your fork with the repository it was forked from and opens (or updates) an issue when new upstream commits exist. It only detects updates; it never merges, rebases, resets, force-pushes or overwrites your work.
+
+To update safely:
+
+1. Open your fork on GitHub.
+2. Click **Sync fork → Update branch**.
+3. If GitHub reports conflicts, let it open the sync pull request and resolve them there. Do **not** choose "Discard commits".
+4. Push the result. **Build APK** then runs automatically, or you can start it by hand.
+
+Your USB permission and USB volume commits are ordinary commits. This check does not throw them away.
+
+If an upstream update also changes these workflow files, GitHub may report a conflict during the sync. Keep your workflow version (or merge upstream's changes carefully) and let the build run again.
+
+Scheduled workflows on forks may need to be enabled once under **Actions**. GitHub may also pause a schedule after a long period of repository inactivity.
+
+The daily check opens an issue, so it needs **Issues** enabled and the **issues: write** permission declared in its workflow. If your fork is set to read-only workflow permissions, either allow **Read and write permissions** under **Settings → Actions → General → Workflow permissions**, or run the check manually and read the run summary instead.
+
+### 6. If the build fails
+
+Open the failed run; the failing step shows the compiler or Gradle error. Once Gradle starts, a `mochy-build-logs-<run>` artifact is uploaded with `build.log` and the Gradle reports, so you can read the details later from a phone.
+
+### 7. Use the same workflow in your own fork
+
+The workflow uses only values GitHub provides: `github.repository`, `github.sha`, `github.ref_name`, `github.event.*` and the automatic `GITHUB_TOKEN`. It contains no username, repository name, personal path or required secret, so any fork can use it unchanged. The only optional setup is feature API keys (Last.fm, Discord, Dropbox and so on) under **Settings → Secrets and variables → Actions**. The build works without them; the matching online feature stays off.
+
+### 8. Debug signing and limitations
+
+- The APK is a **debug** build signed with a throwaway Android debug key. Its application ID is `com.mochy.mochymusic.test` and its launcher name is **Mochy Music Test**, so Android treats it as a different app: it installs beside the official Mochy and cannot replace it. The official release keeps the ID `com.mochy.mochymusic`. A test build cannot update the official app and cannot be published to Google Play.
+- The debug key is cached between runs so a newer build can usually install over an older one. If GitHub deletes that cache, Android may ask you to uninstall the old debug build once.
+- The workflow builds the **FOSS debug** variant. The GMS and F-Droid flavors are not built here, to keep the default small and free of Play Services requirements.
+- A release build would need a real signing keystore and passwords stored as repository secrets. That is intentionally not configured here, and no private key is requested or committed.
+- GitHub Releases are not created automatically. Actions artifacts are the safe default. Publishing a release would require a manual tag and signing secrets. The repository's existing `release.yml` is deliberately limited to the upstream repository and is not used by the fork build.
+- GitHub Actions must be enabled in the fork. Public forks use free standard runners; private forks consume the minutes included in their plan.
+- The other workflows that ship with Mochy (`release.yml`, `pages.yml`, `stale.yml`) are not needed for the APK build. `release.yml` is limited to the upstream repository, and Pages or stale handling can be disabled in a fork if you do not use them.
 
 ---
 
