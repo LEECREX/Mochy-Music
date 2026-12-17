@@ -228,6 +228,13 @@ extensions.configure<ApplicationExtension> {
                 keyPassword = releaseSecret("KEY_PASSWORD")
             }
         }
+        // TEST variant keystore: created by workflow from GitHub secret MOCHY_MOD_TEST_KEYSTORE
+        create("modTest") {
+            storeFile = file("${System.getProperty("user.home")}/.android/mochy-mod-test.keystore")
+            storePassword = "android"
+            keyAlias = "androidmodtestkey"
+            keyPassword = "android"
+        }
         getByName("debug") {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -260,6 +267,16 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".mod"
             isDebuggable = true
             signingConfig = signingConfigs.getByName("debug")
+        }
+
+        // TEST variant: separate debug key and package ID for side-by-side install with MOD
+        // Uses a dedicated keystore from GitHub secret MOCHY_MOD_TEST_KEYSTORE
+        create("modTest") {
+            initWith(getByName("debug"))
+            // its own package, so the TEST build installs next to the official app, the MOD build, and the earlier test build
+            applicationIdSuffix = ".mod.test"
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("modTest")
         }
 
         // release identical performance with the profiler still attachable, not debuggable is what makes release fast but it locks out studio's profiler and perfetto's app level tracks, so profileable re-opens exactly those and frame timings measured here are the ones users really get, and it installs alongside debug and release under its own application id

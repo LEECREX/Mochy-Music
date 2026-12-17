@@ -119,6 +119,7 @@ gh_build() {
     if [ "$INSTALL_ON_DEVICES" = true ]; then
         local package="com.mochy.mochymusic"
         [ "$GH_TARGET" = "debug-arm64" ] && package="com.mochy.mochymusic.mod"
+        [ "$GH_TARGET" = "test-arm64" ] && package="com.mochy.mochymusic.mod.test"
         local devices
         devices=$(adb devices | grep -v "^List" | grep -w "device" | cut -f1)
         if [ -z "$devices" ]; then
@@ -413,6 +414,8 @@ if [ "$INSTALL_ON_DEVICES" = true ]; then
         PACKAGE_NAME="com.mochy.mochymusic"
         if [ "$VARIANT" == "debug" ]; then
             PACKAGE_NAME="com.mochy.mochymusic.mod"
+        elif [ "$VARIANT" == "modTest" ]; then
+            PACKAGE_NAME="com.mochy.mochymusic.mod.test"
         elif [ "$VARIANT" == "profileable" ]; then
             PACKAGE_NAME="com.mochy.mochymusic.profileable"
         fi
