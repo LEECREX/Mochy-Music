@@ -277,6 +277,8 @@ extensions.configure<ApplicationExtension> {
             applicationIdSuffix = ".mod.test"
             isDebuggable = true
             signingConfig = signingConfigs.getByName("modTest")
+            // the provider modules only publish debug and release variants, without this resolving a modTest variant of the providers fails
+            matchingFallbacks += listOf("debug")
         }
 
         // release identical performance with the profiler still attachable, not debuggable is what makes release fast but it locks out studio's profiler and perfetto's app level tracks, so profileable re-opens exactly those and frame timings measured here are the ones users really get, and it installs alongside debug and release under its own application id
