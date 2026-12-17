@@ -242,7 +242,11 @@ jobs:
           abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
           # MOD uses 'debug' build type -> assemble${abi_cap}FossDebug
           # TEST uses 'modTest' build type -> assemble${abi_cap}FossModTestDebug
-          task="${{ matrix.variant == 'mod' && ':app:assemble' + abi_cap + 'FossDebug' || ':app:assemble' + abi_cap + 'FossModTestDebug' }}"
+          if [ "${{ matrix.variant }}" = "mod" ]; then
+            task=":app:assemble${abi_cap}FossDebug"
+          else
+            task=":app:assemble${abi_cap}FossModTestDebug"
+          fi
 
           echo "Gradle task: $task"
           echo "TASK=$task" >> "$GITHUB_ENV"
