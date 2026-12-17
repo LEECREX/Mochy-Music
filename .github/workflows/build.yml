@@ -240,7 +240,7 @@ jobs:
           chmod +x gradlew
 
           abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
-          variant_cap="$(printf '%s' "${{ matrix.variant }:0:1}" | tr '[:lower:]' '[:upper:]')${{ matrix.variant }:1}"
+          variant_cap="${{ matrix.variant == 'mod' && 'Mod' || 'Test' }}"
           task=":app:assemble${abi_cap}Foss${variant_cap}Debug"
 
           echo "Gradle task: $task"
@@ -270,7 +270,7 @@ jobs:
             branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           fi
 
-          variant_dir="app/build/outputs/apk/${ABI}Foss${{ matrix.variant | upper }}Debug"
+          variant_dir="app/build/outputs/apk/${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug"
           apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
@@ -329,7 +329,7 @@ jobs:
           else
             release_tag="mochy-${version_slug}-${ABI}-foss${variant_suffix}-${short_sha}"
           fi
-          release_title="Mochy Music ${${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} - ${version_name} (${ABI})"
+          release_title="Mochy Music ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} - ${version_name} (${ABI})"
 
           {
             echo "project=Mochy Music"
@@ -343,7 +343,7 @@ jobs:
             echo "version_name=${version_name}"
             echo "version_code=${version_code}"
             echo "abi=${ABI}"
-            echo "variant=${ABI}Foss${{ matrix.variant | upper }}Debug"
+            echo "variant=${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug"
             echo "gradle_task=${TASK}"
             echo "built_at_utc=${built_at}"
             echo "debug_signed=yes"
@@ -361,7 +361,7 @@ jobs:
             echo "|---|---|"
             echo "| Result | **success** |"
             echo "| Version | \`${version_name}\` (versionCode ${version_code}) |"
-            echo "| Variant | \`${ABI}Foss${{ matrix.variant | upper }}Debug\` |"
+            echo "| Variant | \`${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug\` |"
             echo "| Package | \`${apk_package}\` (launcher name \`${apk_label}\`) |"
             echo "| Branch | \`${branch}\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
@@ -396,7 +396,7 @@ jobs:
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs["${{ matrix.variant }}_artifact_name"] }}
+          name: ${{ matrix.variant == 'mod' && steps.package.outputs.mod_artifact_name || steps.package.outputs.test_artifact_name }}
           path: dist/
           if-no-files-found: error
           overwrite: true
@@ -420,12 +420,12 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## Mochy Music ${{ matrix.variant | upper }} build failed"
+            echo "## Mochy Music ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} build failed"
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
             echo "| Result | **failed** |"
-            echo "| Variant | ${{ matrix.variant | upper }} |"
+            echo "| Variant | ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} |"
             echo "| Branch | \`${GITHUB_REF_NAME}\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
             echo "| Workflow run | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |"
