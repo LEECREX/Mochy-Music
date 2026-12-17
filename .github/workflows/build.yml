@@ -296,9 +296,12 @@ jobs:
           apk="$(find "$variant_dir" -type f -iname '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
+            echo "Debug: variant_dir=$variant_dir"
+            echo "Debug: ABI=$ABI, VARIANT=$VARIANT"
             echo "Debug: Listing directory contents:"
             ls -la "$variant_dir" 2>/dev/null || echo "Directory does not exist: $variant_dir"
-            find "$variant_dir" -type f 2>/dev/null | head -20 || true
+            echo "Debug: Searching all build outputs:"
+            find app/build/outputs -type f -iname '*.apk' 2>/dev/null | head -20 || true
             exit 1
           fi
 
