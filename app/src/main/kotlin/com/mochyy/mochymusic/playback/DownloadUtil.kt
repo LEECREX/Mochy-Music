@@ -54,7 +54,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Runnable
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +74,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import java.time.LocalDateTime
-import java.util.concurrent.Executor
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -115,6 +116,9 @@ constructor(
 
     val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
 
+    // compose-observable per-song download state for O(1) row badge lookups without per-row flow collectors
+    val downloadStates = mutableStateMapOf<String, Int>()
+
     private val _batch = MutableStateFlow(TransferBatch())
 
     // the songs downloaded since the last time nothing was downloading with how far each has got, for the library's progress card and sheet, a finished batch stays until the next download starts so the sheet can still save it as a playlist
@@ -123,7 +127,7 @@ constructor(
     // straight from the network and never through the player's cache, the cached stream is often another format than the download asks for and gluing the two made a song that played a few seconds then went silent
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            com.mochyy.mochymusic.link.LanHttpDataSource.Factory(
+            ModuleStreamFactory.downloads(com.mochyy.mochymusic.link.LanHttpDataSource.Factory(
                 OkHttpDataSource.Factory(
                     com.mochyy.mochymusic.utils.AppProxy.sharedClient.newBuilder()
                         .dns(object : Dns {
@@ -138,7 +142,7 @@ constructor(
                         })
                         .build(),
                 ),
-            ),
+            )),
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
 
@@ -157,6 +161,8 @@ constructor(
             moduleDownload(mediaId)?.let { found ->
                 return@Factory dataSpec.buildUpon()
                     .setUri(found.url.toUri())
+                    .setCustomData(if (com.mochyy.mochymusic.modules.security.ModuleTraffic.restricted(found.providerId))
+                        ModuleStreamFactory(found.providerId, found.url, found.headers) else null)
                     .setHttpRequestHeaders(dataSpec.httpRequestHeaders + found.headers)
                     .build()
             }
@@ -252,7 +258,7 @@ constructor(
             databaseProvider,
             downloadCache,
             dataSourceFactory,
-            Executor(Runnable::run)
+            Dispatchers.IO.asExecutor()
         ).apply {
             maxParallelDownloads = 3
             addListener(
@@ -262,9 +268,16 @@ constructor(
                         download: Download,
                         finalException: Exception?,
                     ) {
+                        val id = download.request.id
+                        val state = download.state
                         downloads.update { map ->
                             map.toMutableMap().apply {
-                                set(download.request.id, download)
+                                set(id, download)
+                            }
+                        }
+                        Snapshot.withMutableSnapshot {
+                            if (downloadStates[id] != state) {
+                                downloadStates[id] = state
                             }
                         }
 
@@ -307,6 +320,9 @@ constructor(
                         downloads.update { map ->
                             if (id in map) map.toMutableMap().apply { remove(id) } else map
                         }
+                        Snapshot.withMutableSnapshot {
+                            downloadStates.remove(id)
+                        }
                         clearRetryState(id)
                     }
                 }
@@ -314,14 +330,28 @@ constructor(
         }
 
     init {
-        val result = mutableMapOf<String, Download>()
-        // close the sqlite cursor once the initial download map is loaded
-        downloadManager.downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) {
-                result[cursor.download.request.id] = cursor.download
+        // load initial download index off the main thread so activity creation skips a full sqlite cursor scan
+        scope.launch(Dispatchers.IO) {
+            val result = mutableMapOf<String, Download>()
+            val initialStates = mutableMapOf<String, Int>()
+            runCatching {
+                downloadManager.downloadIndex.getDownloads().use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val download = cursor.download
+                        result[download.request.id] = download
+                        initialStates[download.request.id] = download.state
+                    }
+                }
+            }
+            downloads.update { live ->
+                if (live.isEmpty()) result else result + live
+            }
+            Snapshot.withMutableSnapshot {
+                for ((id, st) in initialStates) {
+                    if (id !in downloadStates) downloadStates[id] = st
+                }
             }
         }
-        downloads.value = result
 
         // drop expired stream urls and stale retry state when the ui hides and nothing is downloading
         com.mochyy.mochymusic.utils.AppMemory.register { level ->
@@ -404,7 +434,7 @@ constructor(
 
     /** the first module in the download order with a whole file of [mediaId]; null when youtube comes first or nothing else has it */
     private fun moduleDownload(mediaId: String): ModuleDownload? {
-        moduleDownloads[mediaId]?.let { return it }
+        moduleDownloads[mediaId]?.takeIf { sourceModules.isUsableForDownload(it.providerId) }?.let { return it }
         val song = runBlocking(Dispatchers.IO) { database.song(mediaId).first() } ?: return null
         val track = TrackQuery(
             title = song.song.title,
@@ -413,7 +443,11 @@ constructor(
             durationMs = song.song.duration.takeIf { it > 0 }?.times(1000L),
             videoId = youtubeIdOrNull(mediaId),
         )
-        val route = runBlocking(Dispatchers.IO) { sourceModules.downloadRoute(track, failedProviders[mediaId].orEmpty()) }
+        val route = runBlocking(Dispatchers.IO) {
+            if (mediaId.startsWith(com.mochyy.mochymusic.modules.web.ProviderCatalog.prefix)) {
+                sourceModules.exact(mediaId, track, download = true) ?: throw java.io.IOException("Provider download unavailable")
+            } else sourceModules.downloadRoute(track, failedProviders[mediaId].orEmpty())
+        }
         val (module, stream) = route as? SourceModules.Route.Module ?: return null
         val (mimeType, codecs) = savedFormatOf(stream.codec)
 
@@ -460,7 +494,7 @@ constructor(
             if (stored?.stillStands() == true) return
             val song = database.song(songId).first() ?: return
             val found = runCatching { lyricsHelper.getLyrics(song.toMediaMetadata()) }.getOrNull() ?: return
-            if (found.provider == LyricsHelper.NoConnectionProvider) return
+            if (!LyricsHelper.shouldCache(found)) return
             database.query { upsert(LyricsEntity.fromLookup(songId, found.lyrics, found.provider)) }
         }
     }

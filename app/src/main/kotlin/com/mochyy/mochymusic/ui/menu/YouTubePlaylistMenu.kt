@@ -160,7 +160,15 @@ fun YouTubePlaylistMenu(
     val downloadUtil = LocalDownloadUtil.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val dbPlaylist by remember(database, playlist.id) { database.playlistByBrowseId(playlist.id) }.collectAsState(initial = null)
+    val (sharedPlaylists, canCreateMochyLink) = rememberPlaylistLinkDeps()
     val isPinned by remember(database, playlist.id) { database.speedDialDao.isPinned(playlist.id) }.collectAsState(initial = false)
+    val profileShare = com.mochyy.mochymusic.ui.screens.social.rememberProfileShare(
+        kind = "playlist",
+        ref = playlist.id.takeIf { com.mochyy.mochymusic.ui.screens.social.YouTubePlaylistRef.matches(it) },
+        title = playlist.title,
+        subtitle = playlist.author?.name,
+        cover = playlist.thumbnail,
+    )
 
     var showChoosePlaylistDialog by rememberSaveable { mutableStateOf(false) }
     var showImportPlaylistDialog by rememberSaveable { mutableStateOf(false) }
@@ -604,21 +612,32 @@ fun YouTubePlaylistMenu(
                             }
                         )
                     }
+                    profileShare?.let { add(com.mochyy.mochymusic.ui.screens.social.profileShareItem(it, onDismiss)) }
+                    val existingRemoteId = dbPlaylist?.playlist?.remoteId
+                    if (existingRemoteId != null || canCreateMochyLink) {
+                        add(
+                            copyMochyPlaylistLinkItem(
+                                context = context,
+                                title = playlist.title,
+                                existingRemoteId = existingRemoteId,
+                                onCreateLink = { done ->
+                                    sharedPlaylists.shareOnlineLinkSoon(
+                                        title = playlist.title,
+                                        browseId = playlist.id,
+                                        songs = songs,
+                                        done = done,
+                                    )
+                                },
+                                onDismiss = onDismiss,
+                            )
+                        )
+                    }
                     add(
-                        Material3MenuItemData(
-                            title = { Text(text = stringResource(R.string.copy_link)) },
-                            icon = {
-                                Icon(
-                                    painter = painterResource(R.drawable.link),
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText(playlist.title, playlist.shareLink))
-                                TopToaster.show(text = context.getString(R.string.link_copied), iconRes = R.drawable.link)
-                                onDismiss()
-                            }
+                        copyYouTubePlaylistLinkItem(
+                            context = context,
+                            title = playlist.title,
+                            ytUrl = playlist.shareLink,
+                            onDismiss = onDismiss,
                         )
                     )
                     add(

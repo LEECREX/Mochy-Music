@@ -125,8 +125,10 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
 
     // a device this phone steers plays the song now, so its volume is the one that matters and picking an output here takes the song back
     val link = rememberDevicesLink()
-    val steering by link.remote.target.collectAsState()
-    val steeredNow by link.remote.now.collectAsState()
+    val hostStarted by com.mochyy.mochymusic.link.phone.PhoneLinkHost.instantiated.collectAsState()
+    val remote = remember(link, hostStarted) { link.remoteOrNull }
+    val steering by remember(remote) { remote?.target ?: kotlinx.coroutines.flow.MutableStateFlow(null) }.collectAsState()
+    val steeredNow by remember(remote) { remote?.now ?: kotlinx.coroutines.flow.MutableStateFlow(null) }.collectAsState()
     val linkOutputs = rememberLinkOutputs(link)
     val steeringId = steering?.id
     val playingHere = steeringId == null && !isCasting
@@ -174,11 +176,13 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                             service?.audioPass?.setDacLevel(next)
                         } else {
                             deviceVolume.floatValue = next
-                            audioManager.setStreamVolume(
-                                AudioManager.STREAM_MUSIC,
-                                (next * maxVolume).toInt(),
-                                0,
-                            )
+                            runCatching {
+                                audioManager.setStreamVolume(
+                                    AudioManager.STREAM_MUSIC,
+                                    (next * maxVolume).toInt(),
+                                    0,
+                                )
+                            }
                         }
                     },
                 )
@@ -204,7 +208,7 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                     selected = !anyChosen && playingHere,
                     onClick = {
                         if (isCasting) cast?.disconnect()
-                        if (steeringId != null) link.remote.stop()
+                        if (steeringId != null) link.remote.bringPlaybackHere()
                         service?.setPreferredAudioDevice(null)
                     },
                 )
@@ -218,7 +222,7 @@ fun DeviceOutputSheet(onDismiss: () -> Unit) {
                         playing = device.isActive && playingHere,
                         onClick = {
                             if (isCasting) cast?.disconnect()
-                            if (steeringId != null) link.remote.stop()
+                            if (steeringId != null) link.remote.bringPlaybackHere()
                             service?.setPreferredAudioDevice(device.id)
                         },
                     )
