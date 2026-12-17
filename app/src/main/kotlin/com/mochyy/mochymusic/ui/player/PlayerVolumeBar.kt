@@ -271,33 +271,12 @@ private object SharedMusicVolume {
         }
     }
 
-    fun obtain(context: Context, followDac: Boolean = true): MusicVolume {
+    fun obtain(context: Context): MusicVolume {
         val app = context.applicationContext
         return synchronized(lock) {
             appContext = app
             instance ?: MusicVolume(
-                app.getSystemService(Context.AUDIO_SERVICE) as AudioManager,
-                if (followDac) LocalPlayerConnection.current?.service?.audioPass else null,
-                if (followDac) {
-                    // We can't use collectAsState here since this is not a composable context
-                    // The dacState will be passed as a mutableStateFlow from the composable
-                    null
-                } else null
-            ).also {
-                instance = it
-            }
-        }
-    }
-
-    fun obtainWithDac(context: Context, pass: AudioPass?): MusicVolume {
-        val app = context.applicationContext
-        return synchronized(lock) {
-            appContext = app
-            val dacState = pass?.dacVolume
-            instance ?: MusicVolume(
-                app.getSystemService(Context.AUDIO_SERVICE) as AudioManager,
-                pass,
-                dacState?.collectAsState()
+                app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             ).also {
                 instance = it
             }
@@ -357,8 +336,12 @@ internal fun rememberMusicVolume(listening: Boolean, followDac: Boolean = true):
     val pass = if (followDac) LocalPlayerConnection.current?.service?.audioPass else null
     val dac = pass?.dacVolume?.collectAsState()
     val volume = remember(context, pass) {
-        if (followDac && pass != null) {
-            SharedMusicVolume.obtainWithDac(context, pass)
+        if (followDac && pass != null && dac != null) {
+            MusicVolume(
+                context.getSystemService(Context.AUDIO_SERVICE) as AudioManager,
+                pass,
+                dac
+            )
         } else {
             MusicVolume(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
         }

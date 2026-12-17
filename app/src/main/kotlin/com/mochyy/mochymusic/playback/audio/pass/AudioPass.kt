@@ -393,7 +393,7 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             val target = pendingVolume.getAndSet(null) ?: return@execute
             // with no direct song open (between songs) the level is kept and goes to the dac when the next one opens
             val pass = synchronized(this) { (active as? UsbPass).also { if (it == null) rememberWhileClosed(target) } } ?: return@execute
-            runCatching { pass.setVolume(target) }
+            runCatching { pass.setOwnVolume(target) }
                 .onSuccess { if (it) publishVolume() }
                 .onFailure { Timber.tag("AudioPass").w(it, "dac volume change failed") }
         }
