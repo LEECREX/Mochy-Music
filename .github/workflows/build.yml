@@ -257,6 +257,9 @@ jobs:
 
       - name: Package the APK and write build information
         id: package
+        env:
+          VARIANT: ${{ matrix.variant }}
+          ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
 
@@ -271,16 +274,25 @@ jobs:
             branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           fi
 
-          # MOD uses debug build type -> outputs to universalFoss/debug
-          # TEST uses modTest build type -> outputs to universalFoss/modTest
-          variant_dir="${{ matrix.variant == 'mod' && 'app/build/outputs/apk/${ABI}Foss/debug' || 'app/build/outputs/apk/${ABI}Foss/modTest' }}"
+          # Determine variant-specific paths and names
+          if [ "$VARIANT" = "mod" ]; then
+            variant_dir="app/build/outputs/apk/${ABI}Foss/debug"
+            variant_suffix=""
+            variant_name="MOD"
+            variant_name_lc="mod"
+          else
+            variant_dir="app/build/outputs/apk/${ABI}Foss/modTest"
+            variant_suffix="-test"
+            variant_name="TEST"
+            variant_name_lc="test"
+          fi
+
           apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
             exit 1
           fi
 
-          variant_suffix="${{ matrix.variant == 'mod' && '' || '-test' }}"
           artifact_name="mochy-${version_slug}-${ABI}-foss${variant_suffix}-${short_sha}"
           apk_name="${artifact_name}.apk"
           mkdir -p dist
@@ -303,8 +315,6 @@ jobs:
           apk_bytes="$(wc -c < "dist/$apk_name" | tr -d ' ')"
 
           # Read the real package name and launcher label from the built APK.
-          # A debug build must be the official ID plus a suffix, otherwise
-          # Android would treat it as an update of the official app.
           base_id="$(sed -nE 's/^[[:space:]]*applicationId[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
           apk_package="unknown"
           apk_label="unknown"
@@ -332,7 +342,7 @@ jobs:
           else
             release_tag="mochy-${version_slug}-${ABI}-foss${variant_suffix}-${short_sha}"
           fi
-          release_title="Mochy Music ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} - ${version_name} (${ABI})"
+          release_title="Mochy Music ${variant_name} - ${version_name} (${ABI})"
 
           {
             echo "project=Mochy Music"
@@ -399,7 +409,7 @@ jobs:
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.variant == 'mod' && steps.package.outputs.mod_artifact_name || steps.package.outputs.test_artifact_name }}
+          name: ${{ steps.package.outputs.artifact_name }}
           path: dist/
           if-no-files-found: error
           overwrite: true
