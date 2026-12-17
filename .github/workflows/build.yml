@@ -241,11 +241,12 @@ jobs:
 
           abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
           # MOD uses 'debug' build type -> assemble${abi_cap}FossDebug
-          # TEST uses 'modTest' build type -> assemble${abi_cap}FossModTestDebug
+          # TEST uses 'modTest' build type -> assembleFossModTestDebug (builds all ABIs for Foss variant)
           if [ "${{ matrix.variant }}" = "mod" ]; then
             task=":app:assemble${abi_cap}FossDebug"
           else
-            task=":app:assemble${abi_cap}FossModTestDebug"
+            # Use variant-specific task that builds all ABIs for Foss variant with modTest build type
+            task=":app:assembleFossModTestDebug"
           fi
 
           echo "Gradle task: $task"
