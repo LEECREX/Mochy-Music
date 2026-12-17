@@ -292,9 +292,13 @@ jobs:
             variant_name_lc="test"
           fi
 
-          apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          # Search recursively for the APK (case-insensitive) in case it's in a subdirectory
+          apk="$(find "$variant_dir" -type f -iname '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
+            echo "Debug: Listing directory contents:"
+            ls -la "$variant_dir" 2>/dev/null || echo "Directory does not exist: $variant_dir"
+            find "$variant_dir" -type f 2>/dev/null | head -20 || true
             exit 1
           fi
 
