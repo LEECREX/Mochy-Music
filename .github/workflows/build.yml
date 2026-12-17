@@ -240,8 +240,9 @@ jobs:
           chmod +x gradlew
 
           abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
-          variant_cap="${{ matrix.variant == 'mod' && 'Mod' || 'Test' }}"
-          task=":app:assemble${abi_cap}Foss${variant_cap}Debug"
+          # MOD uses 'debug' build type -> assembleUniversalFossDebug
+          # TEST uses 'modTest' build type -> assembleUniversalFossModTestDebug
+          task="${{ matrix.variant == 'mod' && ':app:assembleUniversalFossDebug' || ':app:assembleUniversalFossModTestDebug' }}"
 
           echo "Gradle task: $task"
           echo "TASK=$task" >> "$GITHUB_ENV"
@@ -270,7 +271,9 @@ jobs:
             branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           fi
 
-          variant_dir="app/build/outputs/apk/${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug"
+          # MOD uses debug build type -> outputs to universalFoss/debug
+          # TEST uses modTest build type -> outputs to universalFoss/modTest
+          variant_dir="${{ matrix.variant == 'mod' && 'app/build/outputs/apk/${ABI}Foss/debug' || 'app/build/outputs/apk/${ABI}Foss/modTest' }}"
           apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
