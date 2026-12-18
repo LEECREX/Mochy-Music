@@ -255,10 +255,13 @@ jobs:
 
           # tee keeps a copy of the whole log. On failure the next-but-one step
           # uploads it as an artifact that can be opened on a phone.
+          # Use pipefail to capture gradlew exit code, not tee's.
+          set -o pipefail
           ./gradlew "$task" \
             --no-configuration-cache \
             --console=plain \
             --warning-mode summary 2>&1 | tee build.log
+          set +o pipefail
 
       - name: Package the APK and write build information
         id: package
