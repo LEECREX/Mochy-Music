@@ -1,16 +1,15 @@
 name: Build APK
 
-# Builds ready-to-install debug APKs on GitHub's servers, so a fork can be
+# Builds a ready-to-install debug APK on GitHub's servers, so a fork can be
 # built from a phone, tablet or any browser without Android Studio, the SDK,
 # Gradle or Java on the computer.
 #
-# Two variants are built:
-# - MOD: application ID com.mochy.mochymusic.mod, launcher "Mochy Music"
-# - TEST: application ID com.mochy.mochymusic.mod.test, launcher "Mochy Music Test", separate signing key
+# The default is the universal FOSS debug APK: it installs on every phone that
+# Mochy supports, including arm64 phones. No repository secret is required.
 #
 # Releases are opt-in: pushing a tag that starts with "mochy-" or choosing the
-# publish_release option when running the workflow by hand publishes the APKs.
-# Ordinary branch pushes and pull requests only produce run artifacts.
+# publish_release option when running the workflow by hand publishes the APK.
+# Ordinary branch pushes and pull requests only produce a run artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -23,19 +22,10 @@ on:
           - universal
           - arm64
       publish_release:
-        description: 'Publish the APKs as GitHub Releases after the build succeeds'
+        description: 'Publish the APK as a GitHub Release after the build succeeds'
         required: true
         default: false
         type: boolean
-      variant:
-        description: 'Which variant(s) to build and publish'
-        required: true
-        default: both
-        type: choice
-        options:
-          - both
-          - mod
-          - test
   push:
     branches: [ '**' ]
     tags: [ 'mochy-*' ]
@@ -53,8 +43,7 @@ on:
       - 'assets/**'
 
 # The build only reads the repository. No write permission and no secret is
-# needed for the build itself. Pull requests from forks therefore build safely
-# with a read-only token. The release job needs contents: write.
+# needed. Pull requests from forks therefore build safely with a read-only token.
 permissions:
   contents: read
 
@@ -64,51 +53,24 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # workflow_dispatch has inputs; push and pull_request fall back to defaults.
+  # workflow_dispatch has an input; push and pull_request fall back to universal.
   ABI: ${{ github.event.inputs.abi || 'universal' }}
-  VARIANT: ${{ github.event.inputs.variant || 'both' }}
 
 jobs:
   build:
-    name: Build FOSS debug APKs
+    name: Build FOSS debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 120
     if: github.actor != 'dependabot[bot]'
-    # Matrix of variants to build
-    strategy:
-      matrix:
-        variant: [mod, test]
-        abi: [universal, arm64]
-        include:
-          # Only build selected variant(s) on workflow_dispatch
-          - variant: mod
-            abi: universal
-          - variant: mod
-            abi: arm64
-          - variant: test
-            abi: universal
-          - variant: test
-            abi: arm64
-      fail-fast: false
-    # Filter matrix based on VARIANT input
-    # If VARIANT=mod, only run mod; if VARIANT=test, only run test; if both, run both
     outputs:
-      mod_artifact_name: ${{ steps.package.outputs.mod_artifact_name }}
-      mod_apk_name: ${{ steps.package.outputs.mod_apk_name }}
-      mod_version_name: ${{ steps.package.outputs.mod_version_name }}
-      mod_version_code: ${{ steps.package.outputs.mod_version_code }}
-      mod_apk_package: ${{ steps.package.outputs.mod_apk_package }}
-      mod_apk_sha256: ${{ steps.package.outputs.mod_apk_sha256 }}
-      mod_release_tag: ${{ steps.package.outputs.mod_release_tag }}
-      mod_release_title: ${{ steps.package.outputs.mod_release_title }}
-      test_artifact_name: ${{ steps.package.outputs.test_artifact_name }}
-      test_apk_name: ${{ steps.package.outputs.test_apk_name }}
-      test_version_name: ${{ steps.package.outputs.test_version_name }}
-      test_version_code: ${{ steps.package.outputs.test_version_code }}
-      test_apk_package: ${{ steps.package.outputs.test_apk_package }}
-      test_apk_sha256: ${{ steps.package.outputs.test_apk_sha256 }}
-      test_release_tag: ${{ steps.package.outputs.test_release_tag }}
-      test_release_title: ${{ steps.package.outputs.test_release_title }}
+      artifact_name: ${{ steps.package.outputs.artifact_name }}
+      apk_name: ${{ steps.package.outputs.apk_name }}
+      version_name: ${{ steps.package.outputs.version_name }}
+      version_code: ${{ steps.package.outputs.version_code }}
+      apk_package: ${{ steps.package.outputs.apk_package }}
+      apk_sha256: ${{ steps.package.outputs.apk_sha256 }}
+      release_tag: ${{ steps.package.outputs.release_tag }}
+      release_title: ${{ steps.package.outputs.release_title }}
 
     steps:
       - name: Check out the repository
@@ -185,7 +147,7 @@ jobs:
       # over earlier ones. If GitHub evicts the cache, a new debug key is made
       # and the old APK must be uninstalled once. This is a throwaway debug key,
       # not a release signing key, and it is never committed or exposed.
-      - name: Restore the debug signing key (MOD)
+      - name: Restore the debug signing key
         uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -193,7 +155,7 @@ jobs:
           restore-keys: |
             mochy-debug-keystore-${{ github.repository_owner }}-${{ github.event.repository.name }}-
 
-      - name: Create the debug signing key if needed (MOD)
+      - name: Create the debug signing key if needed
         run: |
           set -euo pipefail
           keystore="$HOME/.android/debug.keystore"
@@ -212,17 +174,6 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      # TEST variant: create the dedicated keystore from GitHub secret
-      - name: Create the TEST signing keystore
-        if: matrix.variant == 'test'
-        run: |
-          set -euo pipefail
-          keystore="$HOME/.android/mochy-mod-test.keystore"
-          mkdir -p "$HOME/.android"
-          echo "${{ secrets.MOCHY_MOD_TEST_KEYSTORE }}" | base64 -d > "$keystore"
-          # Verify the keystore
-          keytool -list -keystore "$keystore" -storepass android -alias androidmodtestkey >/dev/null 2>&1
-
       - name: Build the APK
         env:
           # Optional feature keys. The build works without them; the matching
@@ -240,34 +191,20 @@ jobs:
           chmod +x gradlew
 
           abi_cap="$(printf '%s' "${ABI:0:1}" | tr '[:lower:]' '[:upper:]')${ABI:1}"
-          # MOD uses 'debug' build type -> assemble${abi_cap}FossDebug
-          # TEST uses 'modTest' build type -> assembleFossModTestDebug (builds all ABIs for Foss variant)
-          if [ "${{ matrix.variant }}" = "mod" ]; then
-            task=":app:assemble${abi_cap}FossDebug"
-          else
-            # Use variant-specific task that builds all ABIs for Foss variant with modTest build type
-            task=":app:assembleFossModTestDebug"
-          fi
+          task=":app:assemble${abi_cap}FossDebug"
 
           echo "Gradle task: $task"
           echo "TASK=$task" >> "$GITHUB_ENV"
-          echo "VARIANT=${{ matrix.variant }}" >> "$GITHUB_ENV"
 
           # tee keeps a copy of the whole log. On failure the next-but-one step
           # uploads it as an artifact that can be opened on a phone.
-          # Use pipefail to capture gradlew exit code, not tee's.
-          set -o pipefail
           ./gradlew "$task" \
             --no-configuration-cache \
             --console=plain \
             --warning-mode summary 2>&1 | tee build.log
-          set +o pipefail
 
       - name: Package the APK and write build information
         id: package
-        env:
-          VARIANT: ${{ matrix.variant }}
-          ABI: ${{ matrix.abi }}
         run: |
           set -euo pipefail
 
@@ -282,31 +219,14 @@ jobs:
             branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
           fi
 
-          # Determine variant-specific paths and names
-          if [ "$VARIANT" = "mod" ]; then
-            variant_dir="app/build/outputs/apk/${ABI}Foss/debug"
-            variant_suffix=""
-            variant_name="MOD"
-            variant_name_lc="mod"
-          else
-            variant_dir="app/build/outputs/apk/${ABI}Foss/modTest"
-            variant_suffix="-test"
-            variant_name="TEST"
-            variant_name_lc="test"
-          fi
-
-          # Search recursively for the APK (case-insensitive) in case it's in a subdirectory
-          apk="$(find "$variant_dir" -type f -iname '*.apk' -print -quit)"
+          variant_dir="app/build/outputs/apk/${ABI}Foss/debug"
+          apk="$(find "$variant_dir" -maxdepth 1 -type f -name '*.apk' -print -quit)"
           if [ -z "$apk" ]; then
             echo "::error::No APK was found under $variant_dir"
-            echo "Debug: variant_dir=$variant_dir"
-            echo "Debug: ABI=$ABI, VARIANT=$VARIANT"
-            echo "Debug: Searching entire workspace for APKs:"
-            find /home/runner/work -type f -iname '*.apk' 2>/dev/null | head -30 || true
             exit 1
           fi
 
-          artifact_name="mochy-${version_slug}-${ABI}-foss${variant_suffix}-${short_sha}"
+          artifact_name="mochy-${version_slug}-${ABI}-foss-debug-${short_sha}"
           apk_name="${artifact_name}.apk"
           mkdir -p dist
           cp "$apk" "dist/$apk_name"
@@ -328,6 +248,8 @@ jobs:
           apk_bytes="$(wc -c < "dist/$apk_name" | tr -d ' ')"
 
           # Read the real package name and launcher label from the built APK.
+          # A debug build must be the official ID plus a suffix, otherwise
+          # Android would treat it as an update of the official app.
           base_id="$(sed -nE 's/^[[:space:]]*applicationId[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
           apk_package="unknown"
           apk_label="unknown"
@@ -353,9 +275,9 @@ jobs:
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             release_tag="${GITHUB_REF_NAME}"
           else
-            release_tag="mochy-${version_slug}-${ABI}-foss${variant_suffix}-${short_sha}"
+            release_tag="mochy-${version_slug}-${ABI}-${short_sha}"
           fi
-          release_title="Mochy Music ${variant_name} - ${version_name} (${ABI})"
+          release_title="Mochy Music MOD - ${version_name} (${ABI})"
 
           {
             echo "project=Mochy Music"
@@ -369,7 +291,7 @@ jobs:
             echo "version_name=${version_name}"
             echo "version_code=${version_code}"
             echo "abi=${ABI}"
-            echo "variant=${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug"
+            echo "variant=${ABI}FossDebug"
             echo "gradle_task=${TASK}"
             echo "built_at_utc=${built_at}"
             echo "debug_signed=yes"
@@ -381,13 +303,13 @@ jobs:
           } > dist/build-info.txt
 
           {
-            echo "## Mochy Music ${${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} build"
+            echo "## Mochy Music build"
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
             echo "| Result | **success** |"
             echo "| Version | \`${version_name}\` (versionCode ${version_code}) |"
-            echo "| Variant | \`${ABI}Foss${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }}Debug\` |"
+            echo "| Variant | \`${ABI}FossDebug\` |"
             echo "| Package | \`${apk_package}\` (launcher name \`${apk_label}\`) |"
             echo "| Branch | \`${branch}\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
@@ -405,18 +327,16 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Output variables with variant prefix
-          prefix="${{ matrix.variant }}_"
           {
-            echo "${prefix}artifact_name=${artifact_name}"
-            echo "${prefix}apk_name=${apk_name}"
-            echo "${prefix}version_name=${version_name}"
-            echo "${prefix}version_code=${version_code}"
-            echo "${prefix}commit_short=${short_sha}"
-            echo "${prefix}apk_package=${apk_package}"
-            echo "${prefix}apk_sha256=${apk_sha256}"
-            echo "${prefix}release_tag=${release_tag}"
-            echo "${prefix}release_title=${release_title}"
+            echo "artifact_name=${artifact_name}"
+            echo "apk_name=${apk_name}"
+            echo "version_name=${version_name}"
+            echo "version_code=${version_code}"
+            echo "commit_short=${short_sha}"
+            echo "apk_package=${apk_package}"
+            echo "apk_sha256=${apk_sha256}"
+            echo "release_tag=${release_tag}"
+            echo "release_title=${release_title}"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
@@ -434,7 +354,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: mochy-build-logs-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.variant }}
+          name: mochy-build-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build.log
             app/build/reports/**
@@ -446,12 +366,11 @@ jobs:
         if: failure()
         run: |
           {
-            echo "## Mochy Music ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} build failed"
+            echo "## Mochy Music build failed"
             echo ""
             echo "| Field | Value |"
             echo "|---|---|"
             echo "| Result | **failed** |"
-            echo "| Variant | ${{ matrix.variant == 'mod' && 'MOD' || 'TEST' }} |"
             echo "| Branch | \`${GITHUB_REF_NAME}\` |"
             echo "| Commit | \`${GITHUB_SHA}\` |"
             echo "| Workflow run | ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} |"
@@ -461,30 +380,30 @@ jobs:
 
   # Publishing is a separate job so the build itself stays read-only, and so a
   # release can only ever happen after the whole build and verification passed.
-  release_mod:
-    name: Publish MOD APK as a GitHub Release
+  release:
+    name: Publish the APK as a GitHub Release
     needs: build
-    if: needs.build.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release && (inputs.variant == 'both' || inputs.variant == 'mod')))
+    if: needs.build.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
 
     steps:
-      - name: Download the MOD APK from the build job
+      - name: Download the APK from the build job
         uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.mod_artifact_name }}
+          name: ${{ needs.build.outputs.artifact_name }}
           path: dist
 
-      - name: Write the MOD release notes
+      - name: Write the release notes
         run: |
           set -euo pipefail
           info=dist/build-info.txt
           get() { grep -m1 "^$1=" "$info" | cut -d= -f2-; }
 
           {
-            echo "MOD build of Mochy Music. It installs beside the official app and beside the TEST build."
+            echo "Test build of Mochy Music MOD. It installs beside the official app and beside the earlier test build."
             echo ""
             echo "| | |"
             echo "|---|---|"
@@ -501,66 +420,11 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      - name: Create the MOD GitHub Release
+      - name: Create the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.build.outputs.mod_release_tag }}
-          name: ${{ needs.build.outputs.mod_release_title }}
-          body_path: release-notes.md
-          files: dist/*.apk
-          fail_on_unmatched_files: true
-          draft: false
-          prerelease: false
-          make_latest: true
-          overwrite_files: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-  release_test:
-    name: Publish TEST APK as a GitHub Release
-    needs: build
-    if: needs.build.result == 'success' && (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release && (inputs.variant == 'both' || inputs.variant == 'test')))
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-
-    steps:
-      - name: Download the TEST APK from the build job
-        uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.build.outputs.test_artifact_name }}
-          path: dist
-
-      - name: Write the TEST release notes
-        run: |
-          set -euo pipefail
-          info=dist/build-info.txt
-          get() { grep -m1 "^$1=" "$info" | cut -d= -f2-; }
-
-          {
-            echo "TEST build of Mochy Music. It installs beside the official app and beside the MOD build."
-            echo ""
-            echo "| | |"
-            echo "|---|---|"
-            echo "| Version | \`$(get version_name)\` (versionCode $(get version_code)) |"
-            echo "| Architecture | \`$(get abi)\` |"
-            echo "| Application ID | \`$(get apk_package)\` |"
-            echo "| Launcher name | \`$(get apk_label)\` |"
-            echo "| APK | \`$(get apk_file)\` ($(get apk_bytes) bytes) |"
-            echo "| SHA-256 | \`$(get apk_sha256)\` |"
-            echo "| Commit | \`$(get commit)\` |"
-            echo "| Built (UTC) | \`$(get built_at_utc)\` |"
-            echo ""
-            echo "The download below is the \`.apk\` itself, not a zip. It is signed with a dedicated TEST debug key."
-          } > release-notes.md
-          cat release-notes.md
-
-      - name: Create the TEST GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.build.outputs.test_release_tag }}
-          name: ${{ needs.build.outputs.test_release_title }}
+          tag_name: ${{ needs.build.outputs.release_tag }}
+          name: ${{ needs.build.outputs.release_title }}
           body_path: release-notes.md
           files: dist/*.apk
           fail_on_unmatched_files: true
