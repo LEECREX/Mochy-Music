@@ -146,12 +146,12 @@ fun AutoPlaylistScreen(
         "uploaded" -> stringResource(R.string.uploaded_playlist)
         "downloaded" -> stringResource(R.string.offline)
         "local" -> stringResource(R.string.library_tab_local)
-        "local_liked" -> "Local liked songs"
-        "cached" -> "Cached"
-        "cached_liked" -> "Cached liked songs"
+        "local_liked" -> stringResource(R.string.ui_local_liked_songs)
+        "cached" -> stringResource(R.string.cached)
+        "cached_liked" -> stringResource(R.string.ui_cached_liked_songs)
         "downloaded_liked" -> stringResource(R.string.lib_downloaded_liked)
-        "songs" -> "All Songs"
-        "recently_added" -> "Recently Added"
+        "songs" -> stringResource(R.string.lib_all_songs_title)
+        "recently_added" -> stringResource(R.string.ui_recently_added)
         else -> viewModel.playlist
     }
 
@@ -278,8 +278,7 @@ fun AutoPlaylistScreen(
         } else {
             value = withContext(Dispatchers.Default) {
                 fun matches(song: Song) =
-                    song.song.title.contains(queryText, true) ||
-                        song.artists.any { it.name.contains(queryText, true) }
+                    song.matchesMetadata(queryText)
                 val matchedSongs = currentSongs.filter(::matches)
                 val matchedSections = if (currentSections.isEmpty()) {
                     emptyList()
@@ -378,24 +377,7 @@ fun AutoPlaylistScreen(
                     onDownload = {
                         when (downloadState) {
                             Download.STATE_COMPLETED -> showRemoveDownloadDialog = true
-                            Download.STATE_DOWNLOADING -> {
-                                // cancel stops what's still downloading and leaves songs that already finished on the phone
-                                val finished = downloadUtil.downloads.value
-                                current.filterNot { finished[it.song.id]?.state == Download.STATE_COMPLETED }.forEach { song ->
-                                    DownloadService.sendRemoveDownload(context, ExoDownloadService::class.java, song.song.id, false)
-                                }
-                            }
-                            else -> {
-                                // imported files have no YouTube id to download from
-                                current.filterNot { it.song.isLocal }.forEach { song ->
-                                    val downloadRequest = DownloadRequest
-                                        .Builder(song.song.id, song.song.id.toUri())
-                                        .setCustomCacheKey(song.song.id)
-                                        .setData(song.song.title.toByteArray())
-                                        .build()
-                                    DownloadService.sendAddDownload(context, ExoDownloadService::class.java, downloadRequest, false)
-                                }
-                            }
+                            else -> toggleSongsDownload(downloadUtil, current, downloadState)
                         }
                     },
                     onDismiss = { menuState.dismiss() },
@@ -507,7 +489,7 @@ fun AutoPlaylistScreen(
                                 label = { type ->
                                     when (type) {
                                         LikedSongSortType.CREATE_DATE -> stringResource(R.string.sort_by_create_date)
-                                        LikedSongSortType.IMPORT_ORDER -> "Import order"
+                                        LikedSongSortType.IMPORT_ORDER -> stringResource(R.string.ui_import_order)
                                         LikedSongSortType.NAME -> stringResource(R.string.sort_by_name)
                                         LikedSongSortType.ARTIST -> stringResource(R.string.sort_by_artist)
                                         LikedSongSortType.PLAY_TIME -> stringResource(R.string.sort_by_play_time)
@@ -683,7 +665,7 @@ private fun LikedSourceSeparator(source: ImportSource?, modifier: Modifier = Mod
         }
         Spacer(Modifier.width(6.dp))
         Text(
-            text = source?.label?.replaceFirstChar { it.uppercase() } ?: "Mochy",
+            text = source?.label?.replaceFirstChar { it.uppercase() } ?: stringResource(R.string.app_name),
             style = PlaylistStatsStyle,
             color = Color.White.copy(alpha = 0.62f),
             maxLines = 1,

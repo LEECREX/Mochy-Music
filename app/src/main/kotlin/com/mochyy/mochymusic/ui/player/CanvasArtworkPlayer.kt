@@ -44,6 +44,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import com.mochyy.mochymusic.LocalAppContentObscured
 import com.mochyy.mochymusic.constants.CanvasBestQualityKey
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
+import com.mochyy.mochymusic.ui.component.damageBoundary
 import com.mochyy.mochymusic.utils.rememberDataSaverActive
 import com.mochyy.mochymusic.utils.rememberPreference
 import kotlinx.coroutines.flow.first
@@ -191,7 +192,8 @@ fun CanvasArtworkPlayer(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
     if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return
-    val shouldPlay = isPlaying && !obscured
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val shouldPlay = isPlaying && !obscured && focused
     LaunchedEffect(isVideoReady) { currentOnReadyChange?.invoke(isVideoReady) }
     LaunchedEffect(isVideoReady, playingSide) { currentOnPlayingSize?.invoke(if (isVideoReady) playingSide else 0) }
     DisposableEffect(Unit) {
@@ -304,8 +306,8 @@ fun CanvasArtworkPlayer(
 
     val currentOnFrameColors by rememberUpdatedState(onFrameColors)
     val sampling = onFrameColors != null
-    LaunchedEffect(session, isVideoReady, sampling, shouldPlay, lifecycle) {
-        if (!isVideoReady || !sampling) return@LaunchedEffect
+    LaunchedEffect(session, isVideoReady, sampling, shouldPlay, lifecycle, focused, obscured) {
+        if (!focused || obscured || !isVideoReady || !sampling) return@LaunchedEffect
         val sampler = com.mochyy.mochymusic.ui.player.video.VideoFrameSampler(CanvasSamplePx)
         val pixels = IntArray(CanvasSamplePx * CanvasSamplePx)
         try {
@@ -351,7 +353,10 @@ fun CanvasArtworkPlayer(
                 )
             }
         },
-        modifier = modifier.graphicsLayer { this.alpha = alphaState.value },
+        modifier = modifier
+            .graphicsLayer { this.alpha = alphaState.value }
+            // every video frame otherwise repainted the whole window and re-blurred every glass layer on it, the frame clips the zoomed picture so nothing draws outside
+            .damageBoundary(),
     )
 }
 
@@ -504,6 +509,8 @@ internal class CanvasVideoSession(
             else -> 8_000_000
         }
         trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+            // Cover clips never play their own sound.
+            setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             setMaxVideoSize(side, side)
             setMaxVideoBitrate(maxBitrate)
             setViewportSizeToPhysicalDisplaySize(true)

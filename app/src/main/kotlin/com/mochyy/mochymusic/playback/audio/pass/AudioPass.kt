@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.log10
 
 /** the one exclusive output every player shares: which songs may go to it, opening it, and what the page shows about it (docs/notes/audio-output.md) */
-class AudioPass(context: Context, private val outputs: AudioOutputs) {
+class AudioPass(context: Context, private val outputs: AudioOutputs, private val onVolumeFault: () -> Unit = {}) {
 
     sealed interface Status {
         data object Off : Status
@@ -48,7 +48,9 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
         data class Fell(val mode: AudioPassMode, val sampleRate: Int, val sourceBits: Int) : Status
     }
 
-    data class DacVolume(val minDb: Double, val maxDb: Double, val currentDb: Double)
+    data class DacVolume(val minDb: Double, val maxDb: Double, val currentDb: Double, val software: Boolean = false) {
+        val muted: Boolean get() = currentDb <= minDb || currentDb <= FloorDb
+    }
 
     /** the loudest sample and the clipped spots of the song going to the dac so far; null peak while nothing louder than silence went out */
     data class Levels(val peakDbfs: Float?, val clips: Int)
@@ -93,17 +95,33 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     // a way native mode tried that wouldn't open, so the next song in that format doesn't wait on it again
     private val routeFailed = HashSet<String>()
     @Volatile private var directReleasedAt = 0L
-    private val remembered = HashMap<String, Double>()
+    @Volatile internal var volumeFault = false
+        private set
+    private var rememberedDevice: Int? = null
+    private var rememberedDb: Double? = null
     // bit-perfect's own volume, kept from song to song since each new format opens a new output
     @Volatile private var softVolumeDb: Double? = null
+    // Keep the user's attenuation when a song has to leave the USB path. Android
+    // can reset its own volume on hand-back, so don't assume it matches the DAC.
+    @Volatile private var lastUsbGain = 1f
+    internal val handoverGain: Float
+        get() = if (enabled && mode.exclusive && mode != AudioPassMode.EXCLUSIVE_DAC) lastUsbGain else 1f
     private val volumeWork = Executors.newSingleThreadExecutor { Thread(it, "AudioPassVolume").apply { isDaemon = true } }
-    private val pendingVolume = AtomicReference<Double?>(null)
+    private data class Change(val output: PassTransport, val db: Double)
+    private val pendingVolume = AtomicReference<Change?>(null)
     private val volumeListeners = mutableListOf<WeakReference<() -> Unit>>()
 
     init {
         usb.onDetached = { id ->
             synchronized(this) {
                 (active as? UsbPass)?.takeIf { it.usbDeviceId == id }?.markUnplugged()
+                if (rememberedDevice == id) {
+                    rememberedDb = null
+                    rememberedDevice = null
+                    volumeFault = false
+                }
+                softVolumeDb = null
+                lastUsbGain = 1f
                 // between songs nothing is open: the dac is gone, so the volume kept for it goes too (an open one goes when its stream stops)
                 if (active !is UsbPass && _dacVolume.value != null) {
                     _dacVolume.value = null
@@ -132,6 +150,12 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
         this.driver = driver
         this.everyRate = everyRate
         _skip.value = null
+        if (!enabled) {
+            volumeFault = false
+            lastUsbGain = 1f
+            softVolumeDb = null
+            rememberedDb = null
+        }
         this.enabled = enabled
         this.mode = mode
         this.blocked = blocked
@@ -308,6 +332,7 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             try {
                 return openVia(route.via, route.rate, channels, bits).also { activeVia = route.via }
             } catch (failure: PassFailure) {
+                if (failure is VolumeFailure) throw failure
                 routeFailed += routeKey(route, rate, channels, bits)
                 Timber.tag("AudioPass").i("native mode couldn't open ${route.via} at ${route.rate} Hz: ${failure.message}")
                 last = failure
@@ -322,7 +347,8 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) throw PassFailure("needs android 14")
             val device = usbOutput() ?: throw PassFailure("no usb dac")
             outputs.releaseMixer()
-            MixerPass.open(audio, device, rate, channels, bits, softVolumeDb ?: phoneVolumeDb(audio))
+            val start = usbStartDb(softVolumeDb, rememberedDb, phoneVolumeDb(audio))
+            MixerPass.open(audio, device, rate, channels, bits, start)
         }
         AudioPassMode.EXCLUSIVE_USB -> ExclusivePass.open(usbOutput() ?: throw PassFailure("no usb dac"), rate, channels, bits)
         AudioPassMode.EXCLUSIVE_DAC -> ExclusivePass.open(wiredOutput() ?: throw PassFailure("no headphones"), rate, channels, bits)
@@ -330,7 +356,12 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
             val manager = usb.manager ?: throw PassFailure("no usb")
             val device = usb.device() ?: throw PassFailure("no usb dac")
             val dac = usb.dac(device) ?: throw PassFailure("no usb access")
-            UsbPass.open(manager, device, dac, rate, channels, bits, allowFixedVolume, remembered[dacKey(device.vendorId, device.productId)], driver, everyRate)
+            if (rememberedDevice != device.deviceId) {
+                rememberedDevice = device.deviceId
+                rememberedDb = null
+            }
+            val start = usbStartDb(rememberedDb, softVolumeDb, phoneVolumeDb(audio))
+            UsbPass.open(manager, device, dac, rate, channels, bits, allowFixedVolume, start, driver, everyRate)
         }
     }
 
@@ -387,26 +418,47 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     }
 
     /** sets the dac's own volume while the direct driver plays; a dragged slider sends many, only the latest goes out */
+    @Synchronized
     fun setDacVolume(db: Double) {
-        if (pendingVolume.getAndSet(db) != null) return
+        val output = active
+        if (output == null) {
+            // between songs only the direct driver's held session keeps the dac's controls; keep the level in upstream's remembered state so the next open applies it, still never above where the dac's own knob was left
+            if (!holdsDacSession() || volumeFault || !db.isFinite() || volumeWork.isShutdown) return
+            val volume = _dacVolume.value ?: return
+            if (db !in volume.minDb..volume.maxDb) return
+            val device = usb.device() ?: return
+            val updated = volume.copy(currentDb = db)
+            val level = if (updated.muted) FloorDb else db
+            _dacVolume.value = updated
+            rememberedDevice = device.deviceId
+            rememberedDb = level
+            lastUsbGain = softwareGain(level)
+            notifyVolume()
+            return
+        }
+        val range = output.ownVolume ?: return
+        if (volumeFault || !db.isFinite() || db !in range.minDb..range.maxDb || volumeWork.isShutdown) return
+        if (pendingVolume.getAndSet(Change(output, db)) != null) return
         volumeWork.execute {
             val target = pendingVolume.getAndSet(null) ?: return@execute
-            // with no direct song open (between songs) the level is kept and goes to the dac when the next one opens
-            val pass = synchronized(this) { (active as? UsbPass).also { if (it == null) rememberWhileClosed(target) } } ?: return@execute
-            runCatching { pass.setOwnVolume(target) }
-                .onSuccess { if (it) publishVolume() }
-                .onFailure { Timber.tag("AudioPass").w(it, "dac volume change failed") }
+            val pass = target.output
+            if (synchronized(this) { active !== pass || volumeFault }) return@execute
+            try {
+                if (pass.setOwnVolume(target.db)) synchronized(this) {
+                    if (active === pass) publishVolume()
+                }
+            } catch (failure: VolumeFailure) {
+                synchronized(this) { if (active === pass && enabled) stopForVolumeFault(failure) }
+            }
         }
     }
 
-    // the volume asked for while no song has the dac open: shown at once everywhere, and put on the dac by the next open (still never above where the dac's own knob was left)
     @Synchronized
-    private fun rememberWhileClosed(db: Double) {
-        val volume = _dacVolume.value ?: return
-        val level = db.coerceIn(volume.minDb, volume.maxDb)
-        _dacVolume.value = volume.copy(currentDb = level)
-        usb.device()?.let { remembered[dacKey(it.vendorId, it.productId)] = level }
-        notifyVolume()
+    internal fun stopForVolumeFault(failure: VolumeFailure) {
+        if (volumeFault) return
+        volumeFault = true
+        Timber.tag("AudioPass").e(failure, "Stopped playback after USB volume failure")
+        onVolumeFault()
     }
 
     /** one press of a volume key: 16 presses from silent to full, as on the phone */
@@ -418,7 +470,13 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
     /** the player's volume bar and the system panel both see the dac's volume as 0..1 */
     fun setDacLevel(level: Float) {
         val volume = _dacVolume.value ?: return
-        setDacVolume(dbAt(volume, level.coerceIn(0f, 1f)))
+        if (level in 0f..1f) setDacVolume(dbAt(volume, level))
+    }
+
+    fun setDacMuted(muted: Boolean) {
+        val volume = _dacVolume.value ?: return
+        if (muted) setDacVolume(volume.minDb)
+        else if (volume.muted) stepDacVolume(up = true)
     }
 
     /** called whenever the dac's volume appears, changes or goes away; held weakly so a swapped player isn't kept alive */
@@ -433,10 +491,14 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
         val pass = active
         val volume = pass?.ownVolume
         _dacVolume.value = volume
-        if (pass is UsbPass) {
-            usb.device()?.let { remembered[dacKey(it.vendorId, it.productId)] = volume?.currentDb ?: return@let }
-        } else if (volume != null) {
-            softVolumeDb = volume.currentDb
+        if (volume != null) {
+            val level = if (volume.muted) FloorDb else volume.currentDb
+            lastUsbGain = softwareGain(level)
+            if (pass is UsbPass) {
+                if (pass.usbDeviceId == rememberedDevice) rememberedDb = level
+            } else {
+                softVolumeDb = level
+            }
         }
         notifyVolume()
     }
@@ -485,7 +547,6 @@ class AudioPass(context: Context, private val outputs: AudioOutputs) {
 
         fun isLossless(source: Format?): Boolean = source?.sampleMimeType in LosslessTypes
 
-        private fun dacKey(vendor: Int, product: Int) = "$vendor:$product"
 
         fun levelOf(volume: DacVolume): Float {
             val floor = maxOf(volume.minDb, FloorDb)

@@ -2,6 +2,8 @@
 
 package com.mochyy.mochymusic.ui.component.detail
 
+import com.mochyy.mochymusic.ui.component.selectableSong
+import com.mochyy.mochymusic.ui.component.songRow
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
@@ -1460,8 +1462,13 @@ private fun CreatorRow(creators: List<CreatorUi>, onClick: ((CreatorUi) -> Unit)
         Text(
             text = when (creators.size) {
                 1 -> creators[0].name
-                2 -> "${creators[0].name} & ${creators[1].name}"
-                else -> "${creators[0].name}, ${creators[1].name} & ${creators.size - 2} more"
+                2 -> stringResource(R.string.sweep_ui1_creators_two, creators[0].name, creators[1].name)
+                else -> stringResource(
+                    R.string.sweep_ui1_creators_more,
+                    creators[0].name,
+                    creators[1].name,
+                    creators.size - 2,
+                )
             },
             style = PlaylistCreatorStyle,
             color = Color.White.copy(alpha = 0.88f),
@@ -1597,6 +1604,7 @@ fun PlaylistTrackRow(
     coverModifier: Modifier = Modifier,
     /** a song's id: marks the row when the song is downloaded or an imported file */
     songId: String? = null,
+    metadata: (() -> com.mochyy.mochymusic.models.MediaMetadata)? = null,
     /** picked while selecting: the row sits on a soft band */
     selected: Boolean = false,
     /** Optional like action; hidden when a selection-mode trailing control is present. */
@@ -1612,6 +1620,8 @@ fun PlaylistTrackRow(
     } else {
         Modifier
     }
+    val pick = if (metadata != null) Modifier.selectableSong(songId, song = metadata)
+        else Modifier.songRow(songId, title, subtitle, thumbnailUrl)
     val trackHaptics = com.mochyy.mochymusic.ui.component.LocalMochyHaptics.current
     // Keep album rows as compact as the other tracks while giving the heart a 48dp tap target.
     val verticalPadding = if (trailing == null && liked != null && onLikeClick != null) 5.dp else 9.dp
@@ -1620,6 +1630,7 @@ fun PlaylistTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .then(bandModifier)
+            .then(pick)
             .combinedClickable(
                 interactionSource = null,
                 indication = TrackHighlight,
